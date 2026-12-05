@@ -144,16 +144,14 @@ The three diagrams use the component names of §6.2; Mermaid sources are kept he
 
 ```mermaid
 flowchart LR
-    DSA["State Judicial Administration<br/>data.gov.ua: monthly register snapshots"]
-    FILES["ЄДРСР file server<br/>od.reyestr.court.gov.ua"]
+    DSA["ЄДРСР register<br/>State Judicial Administration<br/>monthly snapshots on data.gov.ua + ruling texts"]
     RADA["zakon.rada.gov.ua<br/>legislation (from Lab 3)"]
     CMS["Court case-management system<br/>clerk at registration<br/>(replay script in the labs)"]
     ENG["ML engineer on duty<br/>e-mail / Telegram"]
 
     SYS["<b>ua-court-classifier</b><br/>ingests, trains, serves, monitors"]
 
-    DSA -- "case metadata + category_code labels" --> SYS
-    FILES -- "first-ruling texts (RTF)" --> SYS
+    DSA -- "case metadata, category_code labels, first-ruling texts" --> SYS
     RADA -- "law texts for retrieval" --> SYS
     CMS -- "claim text, court, defendant" --> SYS
     SYS -- "top-3 categories + probabilities" --> CMS
@@ -177,7 +175,7 @@ flowchart TB
     end
     VP(("version<br/>point"))
     subgraph L2["2 · Preprocessing"]
-        PRE["first ruling per case → claim section<br/>mask judge, category code, case number<br/>event time · drop removed (status=0)<br/>→ MinIO clean + PostgreSQL cases"]
+        PRE["claim section · masking · event time<br/>→ MinIO clean + PostgreSQL cases"]
     end
     QG(("quality<br/>gate"))
     subgraph L3["3 · Feature store: Feast"]
@@ -197,7 +195,7 @@ flowchart TB
     end
     CONS["Consumer<br/>court case-management system<br/>(replay script in the labs)"]
     subgraph L7["7 · Monitoring and retraining loop"]
-        MON["Airflow DAG monitor_monthly · Evidently · Prometheus, Grafana<br/>PSI of predictions > 0.2 · input drift · macro-F1 (M−2) drops > 5 pts<br/>freshness > 40 days · volume ±50% · p95 > 300 ms<br/>alert → ML engineer · retrain → challenger"]
+        MON["Airflow DAG monitor_monthly · Evidently · Prometheus, Grafana<br/>drift (PSI, inputs) · accuracy at M−2 · freshness, latency<br/>alert → ML engineer · retrain → challenger"]
     end
 
     ING --> VP --> PRE --> QG --> OFF
@@ -214,24 +212,24 @@ flowchart TB
     class VP,QG mark
 ```
 
-**Deployment, first draft.** Every component we run locally, with its managed equivalent in italics (AWS / GCP / Azure). Lab 4 replaces this with the real cluster topology.
+**Deployment, first draft.** Every component we run locally, with its AWS equivalent in italics; versions and the GCP and Azure equivalents are in §6.2. Lab 4 replaces this with the real cluster topology.
 
 ```mermaid
 flowchart TB
-    DVC["DVC 3.67.1<br/>CLI in Airflow tasks and on the developer machine<br/><i>S3 / GCS / Azure Blob remote</i>"]
-    subgraph HOST["Laptop: Docker Desktop (Labs 2–3) → Minikube 1.33.1 (from Lab 4) · cloud: Amazon EKS / GKE / AKS"]
-        MINIO["MinIO (pgsty/silo)<br/>raw · clean · features · DVC remote · MLflow artifacts<br/><i>S3 / Cloud Storage / Blob Storage</i>"]
-        PG["PostgreSQL 16<br/>cases · Feast online store · Airflow, MLflow metadata<br/><i>RDS / Cloud SQL / Azure DB for PostgreSQL</i>"]
-        VEC["pgvector 0.8.7<br/>in PostgreSQL, Lab 3<br/><i>OpenSearch Serverless / Vertex AI Vector Search / Azure AI Search</i>"]
-        AF["Apache Airflow 3.3.1<br/>ingest_monthly · train_candidate · monitor_monthly<br/><i>MWAA / Cloud Composer / Data Factory</i>"]
-        MLF["MLflow 3.16.1<br/>tracking + model registry<br/><i>SageMaker with MLflow / Vertex AI / Azure ML</i>"]
-        FEAST["Feast 0.66.0<br/>feature store<br/><i>SageMaker / Vertex AI / Azure ML feature store</i>"]
-        API["category-api<br/>FastAPI + model<br/><i>pod on EKS / GKE / AKS</i>"]
-        REGY["Minikube's built-in registry<br/>container images<br/><i>ECR / Artifact Registry / ACR</i>"]
-        EV["Evidently<br/>drift reports<br/><i>SageMaker Model Monitor / Vertex AI / Azure ML monitoring</i>"]
-        PROM["Prometheus, Grafana<br/>metrics, dashboards, alerts<br/><i>CloudWatch / Cloud Monitoring / Azure Monitor</i>"]
+    DVC["DVC<br/>CLI in Airflow tasks and on the developer machine<br/><i>S3 remote</i>"]
+    subgraph HOST["Laptop: Docker Desktop (Labs 2–3) → Minikube (from Lab 4) · cloud: Amazon EKS"]
+        MINIO["MinIO<br/>raw · clean · features · DVC remote · MLflow artifacts<br/><i>Amazon S3</i>"]
+        PG["PostgreSQL<br/>cases · Feast online store · Airflow, MLflow metadata<br/><i>Amazon RDS</i>"]
+        VEC["pgvector<br/>in PostgreSQL, Lab 3<br/><i>OpenSearch Serverless</i>"]
+        AF["Airflow<br/>ingest_monthly · train_candidate · monitor_monthly<br/><i>Amazon MWAA</i>"]
+        MLF["MLflow<br/>tracking + model registry<br/><i>SageMaker with MLflow</i>"]
+        FEAST["Feast<br/>feature store<br/><i>SageMaker Feature Store</i>"]
+        API["category-api<br/>FastAPI + model<br/><i>pod on Amazon EKS</i>"]
+        REGY["Minikube's built-in registry<br/>container images<br/><i>Amazon ECR</i>"]
+        EV["Evidently<br/>drift reports<br/><i>SageMaker Model Monitor</i>"]
+        PROM["Prometheus, Grafana<br/>metrics, dashboards, alerts<br/><i>Amazon CloudWatch</i>"]
     end
-    LLM["LLM via API (Lab 3)<br/><i>Bedrock / Vertex AI / Azure OpenAI</i>"]
+    LLM["LLM via API (Lab 3)<br/><i>Amazon Bedrock</i>"]
 
     DVC -- "push / pull snapshots" --> MINIO
     MINIO ~~~ AF
@@ -275,7 +273,7 @@ Not needed: Kafka and Spark — the source publishes monthly, and peak load is ~
 
 ### 6.3 Performance
 
-**Online for the consumer, batch for the replay.** The clerk waits for the suggestion while filling in the card, so `category-api` answers synchronously (p95 ≤ 300 ms; the p90 ruling is ~9,400 characters, and TF-IDF + logistic regression scores it in milliseconds). Batch scoring of a monthly batch (10k–56k cases, minutes on CPU) is used for the replay, backfills and monitoring. Throughput target: 10 requests/s on one replica (**Assumption:** confirmed by a load test in Lab 4).
+**Online for the consumer, batch for the replay.** The clerk waits for the suggestion while filling in the card, so `category-api` answers synchronously (p95 ≤ 300 ms; the p90 ruling is ~9,400 characters, and TF-IDF + logistic regression scores it in milliseconds). Batch scoring of a monthly batch (10k–56k cases, minutes on CPU) is used for the replay, backfills and monitoring. Throughput target: 10 requests/s on one replica (**Assumption:** confirmed by a load test in Lab 4). The 300 ms budget covers the suggestion only; the LLM explanation (Lab 3) is a separate call with its own budget.
 
 ### 6.4 Security
 
@@ -322,8 +320,6 @@ Monthly estimate of the AWS column in **eu-central-1 (Frankfurt)**, the region c
 | **Total, fully managed** | | **1,574.14** |
 
 Left out of the calculator estimate, each under $4: node disks (2 × 20 GB gp3, $3.81) and Titan text embeddings for retrieval (1.8M tokens, $0.36).
-
-**Where the calculator overstates.** It has no mw1.micro class (sold in Frankfurt at $0.29/h: −$146) and no 0.5 search OCU (the dev/test minimum: −$124). Mistral Large 3 ($0.0006/$0.0018 per 1K tokens) is sold in Frankfurt but is not yet in the calculator (−$20).
 
 **Lean variant: ≈ $286/month**, derived from the same estimate. Airflow and MLflow are self-hosted on one extra t3.large node ($0.096/h, +$70.08), and pgvector on a db.t4g.small RDS instance ($0.037/h, 30 GB: $31.12 instead of $16.61) replaces OpenSearch Serverless. Evidently and Feast run on the cluster instead of SageMaker Processing and Feature Store. EKS, Bedrock, CloudWatch, S3, Secrets Manager and ECR are unchanged.
 

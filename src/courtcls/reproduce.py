@@ -8,7 +8,8 @@
 3. `dvc pull` there retrieves exactly the data the commit's data/raw/sample.dvc names.
 4. Retrains in that checkout with features rebuilt from the pulled files (`--source files`),
    logging a new MLflow run tagged `reproduces=<version>`.
-5. Passes if the new test macro-F1 is within TOLERANCE of the registered one.
+5. Passes if the new metric is within the tolerance of the registered one
+   ([reproduce] in configs/train.toml).
 """
 
 import argparse
@@ -19,11 +20,8 @@ from pathlib import Path
 
 from mlflow.tracking import MlflowClient
 
-from courtcls import pipeline
+from courtcls import model, pipeline
 from courtcls.train import MODEL_NAME
-
-TOLERANCE = 0.005
-METRIC = "model_test_macro_f1"
 
 
 def run(cmd: list[str], cwd: Path) -> None:
@@ -36,14 +34,16 @@ def main() -> None:
     ap.add_argument("--version", default="", help="model version (default: alias champion)")
     ap.add_argument("--keep", action="store_true", help="keep the worktree afterwards")
     args = ap.parse_args()
+    rep = model.load_config()["reproduce"]
+    metric, tolerance = rep["metric"], rep["tolerance"]
 
     client = MlflowClient()
     mv = (client.get_model_version(MODEL_NAME, args.version) if args.version
           else client.get_model_version_by_alias(MODEL_NAME, "champion"))
     commit, version = mv.tags["git_commit"], mv.tags["data_version"]
-    expected = client.get_run(mv.tags["run_id"]).data.metrics[METRIC]
+    expected = client.get_run(mv.tags["run_id"]).data.metrics[metric]
     print(f"model version {mv.version}: git_commit {commit}, data_version {version}, "
-          f"{METRIC} {expected:.4f}")
+          f"{metric} {expected:.4f}")
 
     repo = Path.cwd()
     tree = repo / ".reproduce" / commit[:12]
@@ -63,11 +63,11 @@ def main() -> None:
         if not args.keep:
             subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=repo)
 
-    got = result["metrics"][METRIC]
+    got = result["metrics"][metric]
     diff = abs(got - expected)
-    print(f"\nregistered {METRIC} {expected:.4f}  reproduced {got:.4f}  |diff| {diff:.4f}  "
-          f"tolerance {TOLERANCE}  new run {result['run_id']}")
-    if diff > TOLERANCE:
+    print(f"\nregistered {metric} {expected:.4f}  reproduced {got:.4f}  |diff| {diff:.4f}  "
+          f"tolerance {tolerance}  new run {result['run_id']}")
+    if diff > tolerance:
         sys.exit("NOT reproduced within tolerance")
     print("reproduced within tolerance")
 

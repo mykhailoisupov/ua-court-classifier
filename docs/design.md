@@ -132,7 +132,7 @@ Every feature comes from the request itself, so serving needs no lookup. The fea
 
 **Offline metric.** Macro-F1 over 21 classes (optimizing), top-3 accuracy and per-class recall (satisficing).
 
-**Lab 2 implementation.** `courtcls.train` applies the split to `event_date` and `available_date` in the feature table (row counts per set are logged as MLflow parameters). The 21 classes are the 20 most frequent categories of the training period plus "other". The rule and the model are scored on the same validation and test sets; results are in §7.2. The first registered version takes the alias `champion` directly; the challenger gates below apply from Lab 4, when a second model exists.
+**Lab 2 implementation.** `courtcls.train` applies the split to `event_date` and `available_date` in the feature table (row counts per set are logged as MLflow parameters). Sets: train 3,765 cases, validation 1,205, test 784; 1,230 cases (17.6%) fall in no set because they were published after their set's end (2021 publication lag p90: 315 days). The 21 classes are the 20 most frequent categories of the training period plus "other" (the 20 cover 81.7% of training cases). Parameters are in `configs/train.toml`. The rule and the model are scored on the same validation and test sets; results are in §7.2. The first registered version takes the alias `champion` directly; the challenger gates below apply from Lab 4, when a second model exists.
 
 **New vs current model.** Every month, the challenger (trained on the last 12 months) and the champion are scored on the newest fully-labelled month (M−2). Promote by moving the MLflow alias `champion` only if: macro-F1 ≥ champion + 0.01, no class loses more than 5 points of recall, top-3 accuracy ≥ 0.95, and p95 latency ≤ 300 ms. Otherwise the champion stays and the result is logged.
 
@@ -376,7 +376,16 @@ The usage-driven lines are small, so a large error would most likely come from L
 
 ### 7.2 Experiment results
 
-_Placeholder — filled in Lab 2._
+Registered version 1 of `ua-court-classifier` (alias `champion`), MLflow run `fbe71d8fe06b4d528b609851acdb38c3`, `data_version` `10f33f94dde1a55299d4382cc4e420ce.dir`, `git_commit` `b24b33d`:
+
+| | Set | macro-F1 | top-1 accuracy | top-3 accuracy |
+|---|---|---|---|---|
+| Rule baseline | validation | 0.154 | 0.450 | 0.826 |
+| Logistic regression (TF-IDF) | validation | 0.621 | 0.754 | 0.933 |
+| Rule baseline | test | 0.152 | 0.399 | 0.821 |
+| Logistic regression (TF-IDF) | test | 0.611 | 0.726 | 0.926 |
+
+The model beats the rule on every metric, but misses the §3 targets: macro-F1 0.61 < 0.70 and top-3 accuracy 0.93 < 0.95. **Assumption:** the 500-cases-per-month sample (37 training cases in the smallest of the 20 classes) limits it; a larger sample or tuning is tried before the targets are revised. `make reproduce` rebuilt the version from its tags with test macro-F1 0.6106 (difference 0.0000, tolerance 0.005).
 
 ### 7.3 Performance benchmarks
 

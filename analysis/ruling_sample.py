@@ -28,7 +28,7 @@ OPERATIVE_HEADING = re.compile(r"у\s*х\s*в\s*а\s*л\s*и\s*в|п\s*о\s*с\s
                                re.I)
 CATEGORY_LEAK = re.compile(r"категорі[яї]\s*(?:справи\s*)?(?:№\s*)?\d{3,}", re.I)
 JUDGE = re.compile(r"[Сс]удд[яі]\s+[А-ЯІЇЄҐ][а-яіїєґ'’]+")
-HEADERS = {"User-Agent": "ua-court-classifier/0.1 (KSE MLOps course project)"}
+HEADERS = {"User-Agent": "ua-court-classifier/0.1"}
 
 
 def rtf_to_text(raw: str) -> str:

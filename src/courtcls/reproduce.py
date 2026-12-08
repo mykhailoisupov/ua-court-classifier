@@ -1,0 +1,76 @@
+"""Reproduce a registered model version from its two lineage tags.
+
+    make reproduce                 # the version behind alias "champion"
+    make reproduce VERSION=1
+
+1. Reads the version's tags (git_commit, data_version) and its run's test macro-F1.
+2. Checks out that commit into a git worktree (.reproduce/<commit>).
+3. `dvc pull` there retrieves exactly the data the commit's data/raw/sample.dvc names.
+4. Retrains in that checkout with features rebuilt from the pulled files (`--source files`),
+   logging a new MLflow run tagged `reproduces=<version>`.
+5. Passes if the new test macro-F1 is within TOLERANCE of the registered one.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from mlflow.tracking import MlflowClient
+
+from courtcls import pipeline
+from courtcls.train import MODEL_NAME
+
+TOLERANCE = 0.005
+METRIC = "model_test_macro_f1"
+
+
+def run(cmd: list[str], cwd: Path) -> None:
+    print("$", " ".join(cmd), flush=True)
+    subprocess.run(cmd, cwd=cwd, check=True)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--version", default="", help="model version (default: alias champion)")
+    ap.add_argument("--keep", action="store_true", help="keep the worktree afterwards")
+    args = ap.parse_args()
+
+    client = MlflowClient()
+    mv = (client.get_model_version(MODEL_NAME, args.version) if args.version
+          else client.get_model_version_by_alias(MODEL_NAME, "champion"))
+    commit, version = mv.tags["git_commit"], mv.tags["data_version"]
+    expected = client.get_run(mv.tags["run_id"]).data.metrics[METRIC]
+    print(f"model version {mv.version}: git_commit {commit}, data_version {version}, "
+          f"{METRIC} {expected:.4f}")
+
+    repo = Path.cwd()
+    tree = repo / ".reproduce" / commit[:12]
+    if not tree.exists():
+        run(["git", "worktree", "add", "--detach", str(tree), commit], repo)
+    try:
+        run(["uv", "sync", "--locked", "--quiet"], tree)
+        run(["uv", "run", "dvc", "pull", "data/raw/sample.dvc"], tree)
+        found = pipeline.data_version(tree)
+        if found != version:
+            sys.exit(f"commit {commit} names data {found}, the version tag says {version}")
+        out = tree / "reproduce-result.json"
+        run(["uv", "run", "python", "-m", "courtcls.train", "--source", "files",
+             "--reproduces", str(mv.version), "--out", str(out)], tree)
+        result = json.loads(out.read_text())
+    finally:
+        if not args.keep:
+            subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=repo)
+
+    got = result["metrics"][METRIC]
+    diff = abs(got - expected)
+    print(f"\nregistered {METRIC} {expected:.4f}  reproduced {got:.4f}  |diff| {diff:.4f}  "
+          f"tolerance {TOLERANCE}  new run {result['run_id']}")
+    if diff > TOLERANCE:
+        sys.exit("NOT reproduced within tolerance")
+    print("reproduced within tolerance")
+
+
+if __name__ == "__main__":
+    main()

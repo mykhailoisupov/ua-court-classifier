@@ -4,14 +4,19 @@ __pycache__/
 *.py[cod]
 .ruff_cache/
 
-# Data never goes into git: raw register archives and derived files are versioned with DVC (Lab 2)
-data/
+# Data never goes into git. The sample is versioned with DVC: only its pointer
+# data/raw/sample.dvc is committed; the files live in the DVC remote (MinIO).
+/data/*
+!/data/raw/
+/data/raw/*
+!/data/raw/sample.dvc
 *.zip
 *.rtf
 
 # Local secrets and run artifacts
 .env
 mlruns/
+.reproduce/
 
 # OS / editor
 .DS_Store

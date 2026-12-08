@@ -90,9 +90,13 @@ Single-label multi-class **text classification**: given the claim text at regist
 
 **Serving time vs training time.** At serving time the system sees the real claim, the court and the defendant. At training time it sees the judge's restatement of the claim. Fields that exist only after registration are excluded: the judge (assigned by automated distribution *from* the category), the procedure type, and anything from later documents.
 
-**Sampling.** Metadata for all cases (1.27M in 2021–2023) is ingested monthly and used for the label distribution and volume monitoring. Texts are downloaded for a stratified sample of **2,000 cases per month** (**Assumption:** ~5% of volume keeps downloads polite to the court server and the dataset laptop-sized: ~25 KB per ruling, ~0.6 GB per year).
+**Sampling (Lab 2).** Versioned data above 200 MB must be sampled, and a few thousand rows per batch are enough. `make sample` (`courtcls.sample`) draws **500 first rulings per month of the ruling date**, January 2021 – February 2022: 14 batches, **7,000 rulings**. It samples uniformly at random (seed 20261103) among first-instance administrative rulings (`judgment_code` 5) not removed from the register (`status` 1) in the snapshots of 2026-10-18; 5% spares replace texts the file server no longer serves. The raw sample is 21 MB. Metadata for all 1.27M cases stays in `data/interim` for the figures of this document; the replay months (March 2022 onward) are sampled the same way in Lab 4.
 
-**Formats.** Raw: the snapshot archive as published (immutable, versioned with DVC). Clean: Parquet partitioned by event month. Features: Parquet in the Feast offline store, PostgreSQL in the online store. The `cases` table in PostgreSQL serves monitoring queries.
+**Batch grain and data version (Lab 2).** One batch is one calendar month of first-ruling dates (`batch_month`), stored as `data/raw/sample/month=YYYY-MM.parquet`: the register's metadata columns, the RTF bytes as published and their sha256. The directory is tracked by DVC with a remote on MinIO; its hash, `10f33f94dde1a55299d4382cc4e420ce.dir` in `data/raw/sample.dvc`, is the **data version identifier**. It is written to every clean row, every feature row and every MLflow run as `data_version`. Label delay in the replay: the label is in the ruling's metadata, available at `date_publ` (p50 3 days after the ruling).
+
+**Cleaning (Lab 2, counted in each `transform` log).** Rulings without a category code have no label and are dropped: 16 of 7,000 (0.2%). A publication date before the ruling date is impossible and is clamped to the ruling date: 1 row. Rulings without a claim section keep an empty `claim_text` and are counted by the quality gate (0–0.8% per batch).
+
+**Formats.** Raw: one Parquet file per batch with the RTF bytes as published and their hashes (immutable, versioned with DVC). Clean: the PostgreSQL table `clean.cases`, one row per case. Features: the PostgreSQL table `features.case_features`, one row per case and `feature_version`. Parquet keeps the raw bytes compressed and hashable per batch; PostgreSQL gives the clean and feature layers a delete-then-insert per batch and one place for training and, from Lab 4, monitoring queries.
 
 **Data checklist.**
 
@@ -105,25 +109,30 @@ Single-label multi-class **text classification**: given the claim text at regist
 
 ### 5.3 Techniques
 
-**Baseline (rule).** Extract the defendant from the opening sentence of the claim ("до <defendant> про …"), map it to a defendant type (pension fund, tax service, police, territorial recruitment centre, local council, …) with keyword rules, and predict the categories most frequent for that type in the last 12 months. It is also the runtime fallback.
+**Baseline (rule).** Find the party type in the claim's opening with keyword rules: the defendant ("до <defendant> про …"), or, if no agency is named there, the agency in the first 300 characters (e.g. the tax service suing a company). Types: pension fund, military and recruitment, tax, police, customs, migration, social protection, enforcement, local council, other. Predict the three categories most frequent for that type in the training period. It is also the runtime fallback.
 
-**Candidate.** TF-IDF on word 1–2-grams and character 3–5-grams of the claim section, plus the features below, into multinomial logistic regression with class weights and probability calibration. It is fast on CPU (well under the latency budget) and easy to reproduce. The vectorizer is part of the model artifact, so text processing is identical in training and serving.
+**Candidate.** TF-IDF on word 1–2-grams and character 3–5-grams of the claim section, plus one-hot party type and court, into multinomial logistic regression with balanced class weights (C = 5). It is fast on CPU (well under the latency budget) and easy to reproduce. The vectorizer is part of the model artifact, so text processing is identical in training and serving. Probability calibration: **Assumption:** checked on the validation set in Lab 4, before probabilities are shown to clerks; Lab 2 reports top-k metrics only.
 
 **Features.**
 
 | Feature | Training-time source | Serving-time source |
 |---|---|---|
-| `claim_text` | Claim section of the first ruling, with judge names, the category code (present in the text of **13.4%** of rulings), the case number and procedural boilerplate masked | Claim text in the registration request |
-| `defendant_type` | Rules over the ruling's opening sentence | Defendant field of the registration card |
-| `court_code`, `region` | `court_code` in metadata | The receiving court, known to the caller |
-| `court_category_prior_90d` | Feast offline store, point-in-time join on event time | Feast online store, materialized daily |
+| `claim_text` | Claim section of the first ruling, with judge names, the category code (present in the text of **13.4%** of rulings) and the case number masked by `courtcls.text` | The request itself: the claim text, through the same `courtcls.text` functions |
+| `defendant_type` | The party-type rule over the claim's opening | The request itself: the same rule over its claim text |
+| `court_code` | `court_code` in the register's metadata | The request itself: the receiving court |
+| `text_len` | Length of the masked claim section | The request itself |
+| *dropped in Lab 2:* `region`, `court_category_prior_90d` | — | `region` adds nothing over `court_code`; the prior needs a windowed aggregate and an online store (Feast), not worth it for one feature (§7.1) |
 | *excluded:* judge, procedure type, later documents | — | Not available at registration; the judge also leaks the label |
+
+Every feature comes from the request itself, so serving needs no lookup. The feature table `features.case_features` (`feature_version` = `v1`) holds them with the label `category_code` and the `data_version` of the batch.
 
 ### 5.4 Experimentation and validation
 
 **Split by time, never at random.** Train Jan–Sep 2021, validation Oct–Dec 2021 (model selection), test Jan–Feb 2022, all by event time. Each set contains only cases published by its cut-off date, so a slow-to-publish case cannot leak into an earlier set. A random split would mix 2022 claims into training and hide the drift the system exists to handle.
 
 **Offline metric.** Macro-F1 over 21 classes (optimizing), top-3 accuracy and per-class recall (satisficing).
+
+**Lab 2 implementation.** `courtcls.train` applies the split to `event_date` and `available_date` in the feature table (row counts per set are logged as MLflow parameters). The 21 classes are the 20 most frequent categories of the training period plus "other". The rule and the model are scored on the same validation and test sets; results are in §7.2. The first registered version takes the alias `champion` directly; the challenger gates below apply from Lab 4, when a second model exists.
 
 **New vs current model.** Every month, the challenger (trained on the last 12 months) and the champion are scored on the newest fully-labelled month (M−2). Promote by moving the MLflow alias `champion` only if: macro-F1 ≥ champion + 0.01, no class loses more than 5 points of recall, top-3 accuracy ≥ 0.95, and p95 latency ≤ 300 ms. Otherwise the champion stays and the result is logged.
 
@@ -164,29 +173,29 @@ flowchart LR
 
 **Data flow on the seven layers.** The three marks:
 
-- **Version point** — after ingestion, each monthly snapshot is added to DVC (remote on MinIO) before anything reads it, so every model can name the exact snapshot it was trained on.
-- **Quality gate** — between preprocessing and the feature store: schema of `documents.csv`, impossible dates (a ruling dated before its case was registered), leakage (`категорія <digits>` left in the text), and batch volume vs the previous month. A failed gate stops the run before the feature store changes.
-- **Where training and serving diverge** — at the feature store: training reads the offline store (point-in-time joins on event time), `category-api` reads the online store. The batch replay also reads point-in-time features from the offline store.
+- **Version point** — the monthly batch files are tracked by DVC (remote on MinIO) before anything reads them. `validate` checks each batch file against the DVC manifest, and every row and run carries the DVC hash as `data_version`, so every model names the exact data it was trained on.
+- **Quality gate** — the `quality_check` task, after `load` into `clean.cases` and before `build_features`: at least 100 rows, empty claim text ≤ 2%, no category code left in the text (leakage), every row inside the batch month (catches a stale or wrong source file), category codes present. Schema, duplicates and file hashes are checked earlier by `validate`. A failed gate stops the run before the feature table changes.
+- **Where training and serving diverge** — at the feature table: training reads `features.case_features` in PostgreSQL (offline); `category-api` computes the same features from the request with the same `courtcls.text` code (online, Lab 4). No online store is needed, because every feature comes from the request (§5.3).
 
 ```mermaid
 flowchart TB
     subgraph L1["1 · Data ingestion"]
-        ING["Airflow DAG ingest_monthly<br/>batch, monthly: register snapshot<br/>+ sampled ruling RTFs → MinIO raw<br/>dvc add snapshot"]
+        ING["Airflow DAG ingest_monthly · extract<br/>batch = month of data_interval_start<br/>data/raw/sample/month=YYYY-MM.parquet<br/>DVC, remote on MinIO"]
     end
     VP(("version<br/>point"))
     subgraph L2["2 · Preprocessing"]
-        PRE["claim section · masking · event time<br/>→ MinIO clean + PostgreSQL cases"]
+        PRE["validate · transform<br/>claim section · masking · event time<br/>load → PostgreSQL clean.cases"]
     end
-    QG(("quality<br/>gate"))
-    subgraph L3["3 · Feature store: Feast"]
-        OFF["offline<br/>Parquet in MinIO"]
-        ON["online<br/>PostgreSQL"]
+    QG(("quality<br/>gate<br/>quality_check"))
+    subgraph L3["3 · Feature table: PostgreSQL"]
+        OFF["offline<br/>features.case_features<br/>feature_version v1"]
+        ON["online: not needed<br/>features from the request<br/>same courtcls.text code"]
     end
     subgraph L4["4 · Training pipeline"]
-        TR["Airflow DAG train_candidate<br/>12-month window as of T<br/>baseline + TF-IDF / logistic regression<br/>evaluate on month M−2"]
+        TR["make train · courtcls.train<br/>time split · rule baseline + TF-IDF / LR<br/>logs data_version + git_commit"]
     end
     subgraph L5["5 · Registry and deploy"]
-        REG["MLflow registry<br/>data version + commit<br/>promotion gates"]
+        REG["MLflow registry<br/>version tags data_version, git_commit<br/>alias champion · make reproduce"]
     end
     subgraph L6["6 · Inference"]
         RT["real-time<br/>category-api"]
@@ -200,7 +209,7 @@ flowchart TB
 
     ING --> VP --> PRE --> QG --> OFF
     OFF == "training path (offline store)" ==> TR
-    OFF -- materialize --> ON
+    OFF -. "same feature code" .- ON
     ON == "serving path (online store)" ==> RT
     TR -- evaluate --> REG
     REG -- "by alias champion" --> L6
@@ -219,11 +228,10 @@ flowchart TB
     DVC["DVC<br/>CLI in Airflow tasks and on the developer machine<br/><i>S3 remote</i>"]
     subgraph HOST["Laptop: Docker Desktop (Labs 2–3) → Minikube (from Lab 4) · cloud: Amazon EKS"]
         MINIO["MinIO<br/>raw · clean · features · DVC remote · MLflow artifacts<br/><i>Amazon S3</i>"]
-        PG["PostgreSQL<br/>cases · Feast online store · Airflow, MLflow metadata<br/><i>Amazon RDS</i>"]
+        PG["PostgreSQL<br/>clean.cases · features.case_features · Airflow, MLflow metadata<br/><i>Amazon RDS</i>"]
         VEC["pgvector<br/>in PostgreSQL, Lab 3<br/><i>OpenSearch Serverless</i>"]
-        AF["Airflow<br/>ingest_monthly · train_candidate · monitor_monthly<br/><i>Amazon MWAA</i>"]
+        AF["Airflow<br/>ingest_monthly · monitor_monthly (Lab 4)<br/><i>Amazon MWAA</i>"]
         MLF["MLflow<br/>tracking + model registry<br/><i>SageMaker with MLflow</i>"]
-        FEAST["Feast<br/>feature store<br/><i>SageMaker Feature Store</i>"]
         API["category-api<br/>FastAPI + model<br/><i>pod on Amazon EKS</i>"]
         REGY["Minikube's built-in registry<br/>container images<br/><i>Amazon ECR</i>"]
         EV["Evidently<br/>drift reports<br/><i>SageMaker Model Monitor</i>"]
@@ -234,16 +242,15 @@ flowchart TB
     DVC -- "push / pull snapshots" --> MINIO
     MINIO ~~~ AF
     PG ~~~ MLF
-    VEC ~~~ FEAST
+    VEC ~~~ EV
     AF ~~~ API
     MLF ~~~ REGY
-    FEAST ~~~ EV
-    FEAST ~~~ PROM
+    API ~~~ PROM
     API -. "explanations (Lab 3)" .-> LLM
 
     classDef svc fill:#e6f2fb,stroke:#1f4fa3,color:#0b2a66
     classDef model fill:#1f4fa3,stroke:#0b2a66,color:#ffffff
-    class MINIO,PG,VEC,AF,MLF,FEAST,EV,PROM,REGY,DVC,LLM svc
+    class MINIO,PG,VEC,AF,MLF,EV,PROM,REGY,DVC,LLM svc
     class API model
 ```
 
@@ -255,10 +262,9 @@ Local stack from the course reference table; the cloud columns name the managed 
 |---|---|---|---|---|---|
 | Object storage, data lake (`raw`, `clean`, `features`, artifacts) | MinIO (`pgsty/silo`) | Amazon S3 | Cloud Storage | Blob Storage | Lab 2 |
 | Data versioning remote | DVC 3.67.1 + dvc-s3, remote on MinIO | S3 remote | GCS remote | Azure Blob remote | Lab 2 |
-| Warehouse, serving database (`cases` table, Feast online store) | PostgreSQL 16 | Amazon RDS | Cloud SQL | Azure Database for PostgreSQL | Lab 2 |
-| Orchestrator (DAGs `ingest_monthly`, `train_candidate`, `monitor_monthly`) | Apache Airflow 3.3.1, LocalExecutor | Amazon MWAA | Cloud Composer | Azure Data Factory | Lab 2 |
+| Warehouse (`clean.cases`, feature table `features.case_features`) | PostgreSQL 16 | Amazon RDS | Cloud SQL | Azure Database for PostgreSQL | Lab 2 |
+| Orchestrator (DAG `ingest_monthly`; `monitor_monthly` from Lab 4) | Apache Airflow 3.3.1, LocalExecutor | Amazon MWAA | Cloud Composer | Azure Data Factory | Lab 2 |
 | Experiment tracking and model registry | MLflow 3.16.1 (PostgreSQL backend, MinIO artifacts) | SageMaker with MLflow | Vertex AI Experiments and Model Registry | Azure ML with MLflow | Lab 2 |
-| Feature store | Feast 0.66.0 | SageMaker Feature Store | Vertex AI Feature Store | Azure ML managed feature store | Lab 2 |
 | Vector store (legal corpus) | pgvector 0.8.7 | OpenSearch Serverless vector search | Vertex AI Vector Search | Azure AI Search | Lab 3 |
 | LLM inference (explanations) | LLM via API | Amazon Bedrock | Vertex AI generative AI | Azure OpenAI | Lab 3 |
 | Container registry | Minikube's built-in registry | Amazon ECR | Artifact Registry | Azure Container Registry | Lab 4 |
@@ -267,7 +273,11 @@ Local stack from the course reference table; the cloud columns name the managed 
 | Model and data monitoring | Evidently | SageMaker Model Monitor | Vertex AI Model Monitoring | Azure ML model monitoring | Lab 4 |
 | Metrics store and dashboards | Prometheus, Grafana | Amazon CloudWatch | Cloud Monitoring | Azure Monitor | Lab 4 |
 
-Where it runs: in Labs 2–3 these components run as containers on Docker Desktop on the laptop; from Lab 4 they move into Minikube (cloud: Amazon EKS / GKE / AKS). DVC is a CLI, not a service: it runs inside Airflow tasks and on the developer machine.
+Where it runs: in Labs 2–3 these components run as containers on Docker Desktop on the laptop; from Lab 4 they move into Minikube (cloud: Amazon EKS / GKE / AKS). DVC is a CLI, not a service: it runs on the developer machine (`make data`, `make reproduce`), and `validate` reads its manifest.
+
+**Lab 2 stack.** `docker-compose.yml`, started by `make up`: MinIO (`pgsty/silo:RELEASE.2026-09-16T00-00-00Z`, buckets `dvc` and `mlflow`), PostgreSQL 16 (databases `warehouse`, `airflow`, `mlflow`), Airflow 3.3.1 (`standalone`, LocalExecutor, metadata in PostgreSQL) and the MLflow 3.16.1 tracking server (backend store PostgreSQL, artifact store MinIO, artifacts proxied by the server). Ports, bound to 127.0.0.1: MinIO 9000 (console 9001), PostgreSQL 5433, MLflow 5001, Airflow 8080. Training runs on the host (`make train`) against the MLflow server.
+
+Not used: a feature store. Every feature comes from the request, so the feature table in PostgreSQL is enough (§5.3, §7.1).
 
 Not needed: Kafka and Spark — the source publishes monthly, and peak load is ~10 requests/s.
 
@@ -277,11 +287,11 @@ Not needed: Kafka and Spark — the source publishes monthly, and peak load is ~
 
 ### 6.4 Security
 
-Secrets (MinIO, PostgreSQL, LLM API key) live in a git-ignored `.env` locally, Kubernetes Secrets in Lab 4, and AWS Secrets Manager in the cloud variant. `category-api` is reachable only from the court network with an API key per calling system (**Assumption**); MinIO, PostgreSQL, MLflow and Airflow are not exposed outside the cluster.
+Secrets (MinIO, PostgreSQL, LLM API key from Lab 3) live in a git-ignored `.env` locally, copied from the committed template `.env.example` by `make up`; Compose passes them to the containers and the Makefile exports them to the DVC and MLflow clients. The DVC remote configuration (`.dvc/config`: bucket and endpoint) is committed, its credentials are not. Every port of the Lab 2 stack is bound to 127.0.0.1. Lab 4 moves the secrets into Kubernetes Secrets; the cloud variant uses AWS Secrets Manager. `category-api` is reachable only from the court network with an API key per calling system (**Assumption**); MinIO, PostgreSQL, MLflow and Airflow are not exposed outside the cluster.
 
 ### 6.5 Data privacy
 
-The register depersonalizes parties (`ОСОБА_1`, `АДРЕСА_1`), but judges and organisations are named and depersonalization is imperfect. We store only the masked claim section and metadata, drop judge names, and keep raw RTF files for at most 24 months (**Assumption**). The readme obliges users to propagate removals: documents with `status=0` are deleted from `clean` and the features at the next ingestion. A production system would receive real, non-depersonalized claims, so it must run inside the court's infrastructure, and request logs keep a hash of the text, not the text.
+The register depersonalizes parties (`ОСОБА_1`, `АДРЕСА_1`), but judges and organisations are named and depersonalization is imperfect. We store only the masked claim section and metadata, drop judge names, and keep raw RTF files for at most 24 months (**Assumption**). In Lab 2 that means 7,000 published rulings as RTF in the DVC remote and their masked claim sections in PostgreSQL; judge names and category codes are masked before the clean layer. The readme obliges users to propagate removals: the sample is drawn from documents with `status=1`, and a removal found later is honoured by redrawing the sample (`make sample`, a new DVC version) and rerunning the DAG, whose delete-then-insert removes the case from `clean.cases` and the feature table. A production system would receive real, non-depersonalized claims, so it must run inside the court's infrastructure, and request logs keep a hash of the text, not the text.
 
 ### 6.6 Monitoring and alarms
 
@@ -313,15 +323,14 @@ Monthly estimate of the AWS column in **eu-central-1 (Frankfurt)**, the region c
 | Amazon Bedrock | Pixtral Large 25.02 (**Assumption:** the model is chosen in Lab 3): 10.8M input tokens, $0.002/1K + 1.08M output tokens, $0.006/1K | 28.08 |
 | Amazon CloudWatch | 20 metrics, $0.30; 5 GB logs, $0.63/GB + 1-month storage; 10 standard alarms, $0.10; 1 dashboard | 10.17 |
 | SageMaker Processing (Model Monitor) | 30 jobs × 1 h on ml.m5.large + 1 GB gp2 | 4.26 |
-| SageMaker Feature Store | Standard online store: 25k writes, $1.525/M + 40k reads, $0.305/M + 1 GB, $0.5508/GB-month | 0.60 |
 | Amazon S3 | 60 GB Standard, $0.0245/GB-month | 1.47 |
 | AWS Secrets Manager | 4 secrets, $0.40 each | 1.60 |
 | Amazon ECR | 3 GB of images, $0.10/GB-month | 0.30 |
-| **Total, fully managed** | | **1,574.14** |
+| **Total, fully managed** | | **1,573.54** |
 
 Left out of the calculator estimate, each under $4: node disks (2 × 20 GB gp3, $3.81) and Titan text embeddings for retrieval (1.8M tokens, $0.36).
 
-**Lean variant: ≈ $286/month**, derived from the same estimate. Airflow and MLflow are self-hosted on one extra t3.large node ($0.096/h, +$70.08), and pgvector on a db.t4g.small RDS instance ($0.037/h, 30 GB: $31.12 instead of $16.61) replaces OpenSearch Serverless. Evidently and Feast run on the cluster instead of SageMaker Processing and Feature Store. EKS, Bedrock, CloudWatch, S3, Secrets Manager and ECR are unchanged.
+**Lean variant: ≈ $286/month**, derived from the same estimate. Airflow and MLflow are self-hosted on one extra t3.large node ($0.096/h, +$70.08), and pgvector on a db.t4g.small RDS instance ($0.037/h, 30 GB: $31.12 instead of $16.61) replaces OpenSearch Serverless. Evidently runs on the cluster instead of SageMaker Processing. EKS, Bedrock, CloudWatch, S3, Secrets Manager and ECR are unchanged.
 
 **What drives the cost.** The three always-on managed control planes (the MLflow tracking server, OpenSearch Serverless, MWAA) are $1,368, or 87% of the managed total. The model itself, a CPU pod and ~$28 of LLM tokens, is almost free. The cheapest levers, in order:
 1. Run the MLflow tracking server only around the monthly training window (~72 h): −$574.
@@ -334,7 +343,9 @@ The usage-driven lines are small, so a large error would most likely come from L
 
 | Party | Role | Contract |
 |---|---|---|
-| State Judicial Administration (ДСА) via data.gov.ua | Upstream data owner | Yearly archives, tab-separated UTF-8, schema in `readme_<year>.pdf`, monthly refresh, **no SLA**. We pin the schema and fail the run on any change (§6.9). |
+| State Judicial Administration (ДСА) via data.gov.ua | Upstream data owner | Yearly archives, tab-separated UTF-8, schema in `readme_<year>.pdf`, monthly refresh, **no SLA**. The snapshot used is pinned by its sha256 (`data/raw/edrsr_<year>.json`); `validate` checks the batch schema and fails the run on any change (§6.9). |
+| ЄДРСР file server (od.reyestr.court.gov.ua) | Upstream of the ruling texts | One RTF (cp1251) per `doc_url`; downloaded at most 4 at a time with 0.3 s pauses and cached; a text the server no longer serves is replaced by a spare from the same month's draw. |
+| `ingest_monthly` → training (internal) | Producer and consumer of the feature table | `features.case_features`: one row per case and `feature_version`, columns fixed in `courtcls.warehouse`. Training reads one `feature_version` and refuses rows that mix `data_version`s. A new feature or a change in its code means a new `feature_version`. |
 | Court case-management system | Downstream consumer (hypothetical) | `POST /v1/suggest` `{claim_text, court_code, defendant}` → `{top3: [{category_code, name, probability}], model_version, fallback}`; p95 ≤ 300 ms; advisory only. The clerk's final choice comes back through `POST /v1/feedback`. |
 | zakon.rada.gov.ua | Upstream for the Lab 3 legal corpus | Public law texts; re-fetched when a law changes; version recorded per index build. |
 
@@ -361,6 +372,7 @@ The usage-driven lines are small, so a large error would most likely come from L
 | Zero-shot LLM classification from category descriptions | No training; can name new categories | ~1 s+ per call, per-token cost, non-deterministic, harder to version and compare | Rejected as the classifier; an LLM explains suggestions in Lab 3 |
 | Fine-tuned multilingual transformer | Likely higher macro-F1 on paraphrased claims | Needs a GPU, slower to serve and retrain monthly | Deferred; can enter later as a challenger through the same gates |
 | Streaming ingestion (Kafka) | Lower data latency | The source publishes monthly snapshots; nothing to stream | Rejected |
+| Feast feature store (Lab 2 optional point) | Point-in-time joins and an online store out of the box | Every feature comes from the request; the one windowed feature (`court_category_prior_90d`) did not justify another service | Rejected in Lab 2; revisit if a feature needs a lookup at serving time |
 
 ### 7.2 Experiment results
 
@@ -372,7 +384,7 @@ _Placeholder — filled in Lab 4._
 
 ### 7.4 Milestones
 
-- **Lab 2:** an Airflow DAG ingests each monthly snapshot into MinIO with a DVC version, runs the quality gate, and trains the baseline and the TF-IDF model, tracked and registered in MLflow with data version and commit.
+- **Lab 2:** the Airflow DAG `ingest_monthly` loads each monthly batch of the DVC-versioned sample into the warehouse behind a quality gate; `make train` trains the baseline and the TF-IDF model, tracked and registered in MLflow with data version and commit, and `make reproduce` rebuilds a registered version.
 - **Lab 3:** a retrieval component over the КАС and the key laws in pgvector explains each suggestion with cited articles, with an evaluation set and per-run cost and latency.
-- **Lab 4:** `category-api` and the Feast online store run on Minikube; Evidently, Prometheus and Grafana watch the 2022 replay, and the March 2022 shift (replayed as it happened, or injected on demand) reaches the ML engineer as an alert.
+- **Lab 4:** `category-api` runs on Minikube and computes its features from the request; Evidently, Prometheus and Grafana watch the 2022 replay, and the March 2022 shift (replayed as it happened, or injected on demand) reaches the ML engineer as an alert.
 - **Lab 5:** an agent for the clerk takes a claim, calls `category-api` and the explanation service, finds similar past cases and drafts the registration card, with traces and a ten-task evaluation.

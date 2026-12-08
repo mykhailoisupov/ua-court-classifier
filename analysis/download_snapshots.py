@@ -19,7 +19,7 @@ from pathlib import Path
 
 API = "https://data.gov.ua/api/3/action/package_show?id={}"
 # data.gov.ua answers 403 to urllib's default User-Agent
-HEADERS = {"User-Agent": "ua-court-classifier/0.1 (KSE MLOps course project)"}
+HEADERS = {"User-Agent": "ua-court-classifier/0.1"}
 # data.gov.ua dataset ids of "Єдиний державний реєстр судових рішень за <year> рік"
 DATASETS = {
     2019: "1c13f2f1-8bc4-41d4-81dc-ea4527fa73de",

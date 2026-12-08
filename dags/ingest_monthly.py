@@ -19,6 +19,7 @@ from airflow.sdk import Param, dag, get_current_context, task
 from airflow.timetables.interval import CronDataIntervalTimetable
 
 from courtcls import pipeline, warehouse
+from courtcls.config import FEATURE_VERSION, SAMPLE_DIR
 
 PROJECT = Path(os.environ.get("PROJECT_DIR", "/opt/project"))
 STAGING = Path(os.environ.get("STAGING_DIR", "/opt/airflow/staging"))
@@ -44,9 +45,9 @@ def _batch() -> tuple[str, Path, dict]:
     catchup=False,
     max_active_runs=1,
     params={
-        "source_dir": Param("data/raw/sample", type="string",
+        "source_dir": Param(str(SAMPLE_DIR), type="string",
                             description="raw batch files, relative to the repository"),
-        "feature_version": Param(pipeline.FEATURE_VERSION, type="string"),
+        "feature_version": Param(FEATURE_VERSION, type="string"),
     },
     tags=["etl"],
 )
@@ -63,7 +64,7 @@ def ingest_monthly():
     def validate(stage: str) -> str:
         month, _, params = _batch()
         source = PROJECT / params["source_dir"]
-        tracked = source.resolve() == (PROJECT / "data/raw/sample").resolve()
+        tracked = source.resolve() == (PROJECT / SAMPLE_DIR).resolve()
         version = pipeline.data_version(PROJECT) if tracked else "unversioned"
         manifest = pipeline.dvc_manifest(PROJECT, version) if tracked else None
         raw = pd.read_parquet(Path(stage) / "raw.parquet")

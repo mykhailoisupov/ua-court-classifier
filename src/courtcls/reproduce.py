@@ -9,7 +9,7 @@
 4. Retrains in that checkout with features rebuilt from the pulled files (`--source files`),
    logging a new MLflow run tagged `reproduces=<version>`.
 5. Passes if the new metric is within the tolerance of the registered one
-   ([reproduce] in configs/train.toml).
+   (ReproduceConfig in courtcls.config).
 """
 
 import argparse
@@ -20,8 +20,8 @@ from pathlib import Path
 
 from mlflow.tracking import MlflowClient
 
-from courtcls import model, pipeline
-from courtcls.train import MODEL_NAME
+from courtcls import pipeline
+from courtcls.config import CHAMPION, DVC_FILE, MODEL_NAME, TrainConfig
 
 
 def run(cmd: list[str], cwd: Path) -> None:
@@ -34,12 +34,12 @@ def main() -> None:
     ap.add_argument("--version", default="", help="model version (default: alias champion)")
     ap.add_argument("--keep", action="store_true", help="keep the worktree afterwards")
     args = ap.parse_args()
-    rep = model.load_config()["reproduce"]
-    metric, tolerance = rep["metric"], rep["tolerance"]
+    rep = TrainConfig().reproduce
+    metric, tolerance = rep.metric, rep.tolerance
 
     client = MlflowClient()
     mv = (client.get_model_version(MODEL_NAME, args.version) if args.version
-          else client.get_model_version_by_alias(MODEL_NAME, "champion"))
+          else client.get_model_version_by_alias(MODEL_NAME, CHAMPION))
     commit, version = mv.tags["git_commit"], mv.tags["data_version"]
     expected = client.get_run(mv.tags["run_id"]).data.metrics[metric]
     print(f"model version {mv.version}: git_commit {commit}, data_version {version}, "
@@ -51,7 +51,7 @@ def main() -> None:
         run(["git", "worktree", "add", "--detach", str(tree), commit], repo)
     try:
         run(["uv", "sync", "--locked", "--quiet"], tree)
-        run(["uv", "run", "dvc", "pull", "data/raw/sample.dvc"], tree)
+        run(["uv", "run", "dvc", "pull", str(DVC_FILE)], tree)
         found = pipeline.data_version(tree)
         if found != version:
             sys.exit(f"commit {commit} names data {found}, the version tag says {version}")

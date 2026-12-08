@@ -13,15 +13,10 @@ from pathlib import Path
 import pandas as pd
 
 from courtcls import text
+from courtcls.config import DVC_FILE, FEATURE_VERSION, QUALITY
 
 RAW_COLUMNS = {"doc_id", "cause_num", "court_code", "category_code", "adjudication_date",
                "date_publ", "doc_url", "rtf", "rtf_sha256"}
-DVC_FILE = Path("data/raw/sample.dvc")
-FEATURE_VERSION = "v1"
-
-# Quality gate thresholds
-MIN_ROWS = 100
-MAX_EMPTY_CLAIM_RATE = 0.02
 
 
 class QualityError(ValueError):
@@ -117,11 +112,11 @@ def transform(raw: pd.DataFrame, month: str, version: str) -> tuple[pd.DataFrame
 def quality_check(clean: pd.DataFrame, month: str) -> dict:
     """The quality gate between the clean layer and the feature table. Raises on a bad batch."""
     failures = []
-    if len(clean) < MIN_ROWS:
-        failures.append(f"row count {len(clean)} < {MIN_ROWS}")
+    if len(clean) < QUALITY.min_rows:
+        failures.append(f"row count {len(clean)} < {QUALITY.min_rows}")
     empty = (clean.claim_text.str.len() == 0).mean() if len(clean) else 1.0
-    if empty > MAX_EMPTY_CLAIM_RATE:
-        failures.append(f"empty claim_text rate {empty:.1%} > {MAX_EMPTY_CLAIM_RATE:.0%}")
+    if empty > QUALITY.max_empty_claim_rate:
+        failures.append(f"empty claim_text rate {empty:.1%} > {QUALITY.max_empty_claim_rate:.0%}")
     leaked = clean.claim_text.str.contains(text.CATEGORY_LEAK).sum()
     if leaked:
         failures.append(f"category code left in {leaked} claim texts (label leakage)")

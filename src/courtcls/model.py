@@ -1,10 +1,9 @@
 """The two models and their metrics: a rule baseline and logistic regression over the claim text.
 
-All settings come from configs/train.toml (see `load_config`).
+All settings come from TrainConfig in courtcls.config.
 """
 
-import tomllib
-from pathlib import Path
+from dataclasses import asdict
 
 import numpy as np
 import pandas as pd
@@ -15,16 +14,11 @@ from sklearn.metrics import f1_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
-CONFIG = Path("configs/train.toml")
+from courtcls.config import TrainConfig
 
 
-def load_config(path: Path = CONFIG) -> dict:
-    with path.open("rb") as f:
-        return tomllib.load(f)
-
-
-def input_columns(cfg: dict) -> list[str]:
-    return [cfg["features"]["text"], *cfg["features"]["categorical"]]
+def input_columns(cfg: TrainConfig) -> list[str]:
+    return [cfg.features.text, *cfg.features.categorical]
 
 
 def rule_baseline(train: pd.DataFrame):
@@ -42,21 +36,19 @@ def rule_baseline(train: pd.DataFrame):
     return predict_top3, table
 
 
-def model_pipeline(cfg: dict) -> Pipeline:
+def model_pipeline(cfg: TrainConfig) -> Pipeline:
     """TF-IDF on words and characters + one-hot party type and court -> logistic regression."""
-    m, text = cfg["model"], cfg["features"]["text"]
-    words = {**m["tfidf_words"], "ngram_range": tuple(m["tfidf_words"]["ngram_range"])}
-    chars = {**m["tfidf_chars"], "ngram_range": tuple(m["tfidf_chars"]["ngram_range"])}
+    text = cfg.features.text
     vec = ColumnTransformer([
-        ("words", TfidfVectorizer(**words), text),
-        ("chars", TfidfVectorizer(**chars), text),
-        ("cats", OneHotEncoder(handle_unknown="ignore"), cfg["features"]["categorical"]),
+        ("words", TfidfVectorizer(**asdict(cfg.words)), text),
+        ("chars", TfidfVectorizer(**asdict(cfg.chars)), text),
+        ("cats", OneHotEncoder(handle_unknown="ignore"), list(cfg.features.categorical)),
     ])
-    clf = LogisticRegression(**m["logreg"], random_state=cfg["seed"])
+    clf = LogisticRegression(**asdict(cfg.logreg), random_state=cfg.seed)
     return Pipeline([("features", vec), ("clf", clf)])
 
 
-def top3(model: Pipeline, df: pd.DataFrame, cfg: dict) -> list[list[str]]:
+def top3(model: Pipeline, df: pd.DataFrame, cfg: TrainConfig) -> list[list[str]]:
     """The three most probable classes for each row."""
     proba = model.predict_proba(df[input_columns(cfg)])
     return [list(model.classes_[np.argsort(-p)[:3]]) for p in proba]

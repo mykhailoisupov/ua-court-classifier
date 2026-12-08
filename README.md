@@ -143,7 +143,7 @@ Successful run: ![all tasks green](docs/img/airflow-run-success.png)
 
 **Task.** Single-label classification of the claim into 21 classes: the 20 most frequent categories of the training period plus "other". The 20 cover 81.7% of training cases; "other" is 18.3% of train, 13.3% of validation, 9.7% of test. The largest class, 40149 (claims of persons discharged from public service), is 16.7% of training cases; the smallest of the 20 has 37. The output is a probability per class; the top 3 are shown to the clerk.
 
-**Split by time** (`split()` in `src/courtcls/train.py`, dates in `configs/train.toml`), on `event_date`, keeping only cases published (`available_date`) before the set's end:
+**Split by time** (`split()` in `src/courtcls/train.py`, dates in `SplitConfig`, `src/courtcls/config.py`), on `event_date`, keeping only cases published (`available_date`) before the set's end:
 
 | Set | Event dates | Cases |
 |---|---|---|
@@ -156,7 +156,7 @@ The exclusion is the leakage rule: a model trained as of October 2021 could not 
 
 **Rule baseline.** Party type from keywords in the claim's opening: the defendant ("до <defendant> про …"), or, if no agency is named there, the agency in the first 300 characters (e.g. the tax service suing a company). Types: pension fund 37%, other 21%, social protection 13%, tax 8%, military 8%, local council, police, enforcement, customs, migration. Prediction: the three most frequent categories of that type in the training set.
 
-**Model.** One scikit-learn pipeline (`model_pipeline()` in `src/courtcls/model.py`), saved whole, so serving applies exactly the training transformations. Every setting below lives in [`configs/train.toml`](configs/train.toml):
+**Model.** One scikit-learn pipeline (`model_pipeline()` in `src/courtcls/model.py`), saved whole, so serving applies exactly the training transformations. Every setting below lives in [`src/courtcls/config.py`](src/courtcls/config.py) (`TfidfConfig`, `LogRegConfig`):
 
 | Step | Setting |
 |---|---|
@@ -165,13 +165,13 @@ The exclusion is the leakage rule: a model trained as of October 2021 could not 
 | one-hot | `defendant_type`, `court_code`; unknown values ignored |
 | classifier | multinomial logistic regression, C = 5, balanced class weights, lbfgs, max_iter 3000, seed 20261103 |
 
-Training takes ~4 minutes on a laptop CPU and has no random steps besides the fixed seed. To try other settings, edit `configs/train.toml`; to try another model, edit `model_pipeline()` (or `rule_baseline()`) in `src/courtcls/model.py`. Commit, then `make train`: the run becomes the next registered version and takes the alias `champion`.
+Training takes ~4 minutes on a laptop CPU and has no random steps besides the fixed seed. To try other settings, edit `TrainConfig` in `src/courtcls/config.py`; to try another model, edit `model_pipeline()` (or `rule_baseline()`) in `src/courtcls/model.py`. Commit, then `make train`: the run becomes the next registered version and takes the alias `champion`.
 
 Where the code is:
 
 | File | Holds |
 |---|---|
-| `configs/train.toml` | every parameter: split dates, number of classes, seed, TF-IDF and logistic-regression settings, reproduce tolerance |
+| `src/courtcls/config.py` | every name and parameter, as dataclasses: MLflow names, data paths, quality-gate thresholds, split dates, number of classes, seed, TF-IDF and logistic-regression settings, reproduce tolerance |
 | `src/courtcls/model.py` | what the models are: `rule_baseline()`, `model_pipeline()`, `top3()`, `scores()` |
 | `src/courtcls/train.py` | one run: load features → `split()` → fit → evaluate → log to MLflow → register |
 
@@ -191,9 +191,9 @@ The model beats the rule on every metric. The rule's top-3 accuracy is fairly hi
 ## Tracking, registry and lineage
 
 - **MLflow server** (http://localhost:5001): backend store PostgreSQL (database `mlflow`), artifact store MinIO (bucket `mlflow`), artifacts proxied by the server. Clients set `MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD=false` (in `.env`), so model downloads go through the server and not through presigned `minio:9000` URLs the host cannot resolve.
-- **Every run** (experiment `ua-court-classifier`) logs every value of `configs/train.toml` as a parameter plus the row count of each set, attaches the config file itself, logs the metrics of the rule and the model and the model, and sets the tags `data_version` (DVC hash), `git_commit`, `git_dirty`, `feature_version`. (Version 1 was trained before the config file existed; its run logs the same settings under the older parameter names.)
+- **Every run** (experiment `ua-court-classifier`) logs every field of `TrainConfig` as a parameter (e.g. `logreg.C`) plus the row count of each set, attaches the whole config as `config.json`, logs the metrics of the rule and the model and the model, and sets the tags `data_version` (DVC hash), `git_commit`, `git_dirty`, `feature_version`. (Version 1 was trained before `config.py` existed; its run logs the same settings under older parameter names.)
 - **Registry**: `make train` registers the model as `ua-court-classifier`, tags the version with `data_version`, `git_commit` and `run_id`, and moves the alias `champion` to it. The serving API (Lab 4) will load `models:/ua-court-classifier@champion`.
-- **Reproduce**: `make reproduce` (or `make reproduce VERSION=1`) reads the version's tags, checks out `git_commit` into `.reproduce/<commit>` (a git worktree), runs `dvc pull` there for the data that commit names, checks it against `data_version`, retrains with features rebuilt from those files, and logs a new run tagged `reproduces=<version>`. It passes if the test macro-F1 is within **0.005** of the registered run (`[reproduce]` in `configs/train.toml`). The pipeline is deterministic; the tolerance covers floating-point differences between machines.
+- **Reproduce**: `make reproduce` (or `make reproduce VERSION=1`) reads the version's tags, checks out `git_commit` into `.reproduce/<commit>` (a git worktree), runs `dvc pull` there for the data that commit names, checks it against `data_version`, retrains with features rebuilt from those files, and logs a new run tagged `reproduces=<version>`. It passes if the test macro-F1 is within **0.005** of the registered run (`ReproduceConfig` in `src/courtcls/config.py`). The pipeline is deterministic; the tolerance covers floating-point differences between machines.
 
 Reproduction of version 1 (run `0d01c53c8bed4683a3e5c732588c6c62`, tagged `reproduces=1`): DVC fetched the 15 files of `10f33f94…dir` from MinIO into a checkout of `b24b33d`, and retraining gave
 
@@ -225,7 +225,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | `src/courtcls/text.py` | RTF parsing, claim section, masking, filing date, party type |
 | `src/courtcls/pipeline.py` | extract, validate, transform, quality_check, build_features |
 | `src/courtcls/warehouse.py` | table definitions, delete-then-insert loads |
-| `configs/train.toml` | all training parameters |
+| `src/courtcls/config.py` | all names, paths and parameters |
 | `src/courtcls/model.py` | the rule baseline, the logistic-regression pipeline, metrics |
 | `src/courtcls/train.py` | one training run: split, fit, evaluate, MLflow logging and registration |
 | `src/courtcls/reproduce.py` | rebuilds a registered version from its tags |

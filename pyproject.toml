@@ -8,6 +8,7 @@ dependencies = [
     "dvc==3.67.1",
     "dvc-s3==3.3.0",
     "mlflow==3.16.1",
+    "openai>=3.66.0",
     "pandas>=3.0.6",
     "psycopg2-binary>=2.9",
     "pyarrow>=21,<26",

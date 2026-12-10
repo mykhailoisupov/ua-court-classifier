@@ -1,0 +1,14 @@
+You assign Ukrainian administrative court cases to a category of the Unified State Register of
+Court Decisions. The categories, as "code: name" ("→" separates a parent category from its
+subcategory):
+
+$categories
+
+Below is the claim section of a ruling: what the claimant asked the court for and against whom.
+Pick the three most likely categories, the most likely first. Use only the codes above; use
+"other" when the case fits none of them.
+
+Answer with JSON only: {"top3": ["<code>", "<code>", "<code>"]}
+
+Claim:
+$claim

@@ -1,5 +1,5 @@
 .PHONY: setup lint analysis up down data data-push sample ingest ingest-all counts bad-batch \
-	train reproduce
+	train reproduce index llm-baseline rag-questions rag-eval
 
 # Credentials and client settings (copied from .env.example by `make up`).
 -include .env
@@ -71,3 +71,25 @@ train:
 # Reproduce a registered version from its lineage tags: make reproduce [VERSION=1]
 reproduce:
 	uv run python -m courtcls.reproduce $(if $(VERSION),--version $(VERSION))
+
+# LLM component. The index commands need the rag dependency group (sentence-transformers, CPU).
+RAG := uv run --group rag python -m
+
+# Rebuild the retrieval index from the corpus and print its document and chunk counts.
+# One setting changed: make index ARGS="--chunk-size 400"
+index:
+	$(COMPOSE) exec -T postgres psql -q -U $(POSTGRES_USER) -d warehouse \
+		-c "CREATE EXTENSION IF NOT EXISTS vector"
+	$(RAG) courtcls.rag $(ARGS)
+
+# The model's task done by the LLM, zero-shot, logged next to the trained model: [ARGS="--limit 50"]
+llm-baseline:
+	uv run python -m courtcls.llm_baseline --out reports/llm-baseline.json $(ARGS)
+
+# Write the retrieval evaluation set (data/eval/rag_questions.jsonl); read it before committing.
+rag-questions:
+	$(RAG) courtcls.rag_questions
+
+# Retrieval and answer metrics on the evaluation set, one MLflow run: [ARGS="--chunk-size 400"]
+rag-eval:
+	$(RAG) courtcls.rag_eval $(ARGS)

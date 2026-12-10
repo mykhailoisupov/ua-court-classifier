@@ -1,0 +1,14 @@
+You grade an answer to a question about a Ukrainian court ruling against the reference answer.
+
+Question: $question
+
+Reference answer: $reference
+
+Answer to grade: $answer
+
+Score 2 if the answer states the same decision of the court as the reference (granted, partly
+granted, refused, returned, left without motion, closed) and does not contradict it. Score 1 if
+it is partly right: the decision is right but a key detail is wrong or missing, or it hedges
+between outcomes. Score 0 if it is wrong, about another case, or says nothing was found.
+
+Answer with JSON only: {"score": <0, 1 or 2>, "reason": "<one sentence>"}

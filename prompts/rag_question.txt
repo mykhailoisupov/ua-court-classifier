@@ -1,0 +1,19 @@
+Below is a ruling of a Ukrainian administrative court. Write one question that a court clerk
+could ask to find this ruling among thousands of similar ones, and the reference answer.
+
+The question:
+- describes the case by its properties, in your own words: who sued whom (the kind of claimant
+  and of authority), what was asked, the key facts (the period, the kind of payment or decision,
+  the region);
+- asks what the court decided;
+- does not copy phrases from the ruling and contains no names, case numbers, exact sums,
+  article numbers or the court's full name.
+
+The reference answer: one or two sentences in Ukrainian: what the court decided (granted,
+partly granted, refused, returned the claim, left it without motion, closed the case) and, in
+brief, why.
+
+Write both in Ukrainian. Answer with JSON only: {"question": "...", "answer": "..."}
+
+Ruling:
+$text

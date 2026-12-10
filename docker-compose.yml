@@ -1,10 +1,10 @@
-# Local stack: MinIO (DVC remote + MLflow artifacts), PostgreSQL 16 (warehouse + Airflow and MLflow
+# Local stack: MinIO (DVC remote + MLflow artifacts), PostgreSQL 16 with pgvector (warehouse, vector index, Airflow and MLflow
 # metadata), Airflow 3.3.1 (LocalExecutor) and the MLflow 3.16.1 tracking server.
 # Start with `make up`; credentials come from .env (copied from .env.example).
 
 services:
   postgres:
-    image: postgres:16
+    image: pgvector/pgvector:0.8.7-pg16-trixie
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}

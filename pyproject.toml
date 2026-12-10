@@ -28,6 +28,11 @@ dev = [
     "pre-commit>=4.7.0",
     "ruff>=0.17.1",
 ]
+rag = [
+    "pgvector>=0.5.1",
+    "sentence-transformers>=6.3.0",
+    "torch>=2.15.0",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -35,3 +40,12 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/courtcls"]
+
+# On Linux, take the CPU-only PyTorch build (the default one bundles CUDA, several GB).
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]

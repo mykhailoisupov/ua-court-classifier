@@ -6,9 +6,11 @@
 For each question: embed it, retrieve the top-k chunks from pgvector, answer from them with
 prompts/rag_answer.txt, and grade the answer against the reference with prompts/rag_judge.txt.
 Retrieval metrics: hit rate at k and MRR, the relevant document being the ruling the question
-was written from. Answer metric: the judge's mean score (0-2) divided by 2. Also logged: how
-often the answer cites the relevant ruling, how often it cites a ruling that was not retrieved,
-and tokens, cost and p50/p95 latency of every stage.
+was written from. Answer metric: the judge's mean score (0-2) divided by 2. Many rulings end
+the same way, so the judge also rewards a right-sounding answer taken from the wrong ruling;
+grounded_answer_score counts the score only when the answer cites the relevant ruling. Also
+logged: how often the answer cites the relevant ruling, how often it cites a ruling that was
+not retrieved, and tokens, cost and p50/p95 latency of every stage.
 """
 
 import argparse
@@ -95,6 +97,9 @@ def main() -> None:
     metrics["mrr"] = float(np.mean([1 / r if r else 0.0 for r in ranks]))
     graded = [s for s in scores if s is not None]
     metrics["answer_score"] = float(np.mean(graded) / 2) if graded else float("nan")
+    metrics["grounded_answer_score"] = float(np.mean(
+        [(s or 0) / 2 if d in c else 0.0
+         for s, d, c in zip(scores, questions.doc_id, cited, strict=True)]))
     metrics["judge_invalid"] = float(len(scores) - len(graded))
     metrics["cites_relevant_rate"] = float(np.mean(
         [d in c for d, c in zip(questions.doc_id, cited, strict=True)]))

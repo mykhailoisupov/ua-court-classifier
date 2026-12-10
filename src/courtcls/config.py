@@ -120,7 +120,7 @@ class LLMBaselineConfig:    # llm_baseline: the LLM does the model's task, zero-
 @dataclass
 class RetrievalConfig:      # rag: corpus -> chunks -> embeddings -> pgvector -> top-k
     corpus_docs: int = 400          # training-period rulings, sampled with the seed
-    chunk_size: int = 800           # characters per chunk
+    chunk_size: int = 1600          # characters per chunk (sweep 400/800/1600/3200: README)
     overlap: int = 100              # characters shared by neighbouring chunks
     embedding_model: str = "intfloat/multilingual-e5-small"     # 384 dimensions, CPU
     query_prefix: str = "query: "       # e5 models are trained with these two prefixes

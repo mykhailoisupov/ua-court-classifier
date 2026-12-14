@@ -72,6 +72,13 @@ Single-label multi-class **text classification**: given the claim text at regist
 
 **Rejected framing: flat classification over all ~150 categories.** Most of them have a few dozen cases a year, too few to learn or to evaluate per class, and the clerk gains little from a suggestion that is rarely right. The long tail stays inside "other", where the clerk chooses manually, as today.
 
+**LLM component (Lab 3).** Two jobs over the project's own text:
+
+1. **The same task, done by an LLM.** Zero-shot, the LLM reads the claim and the names of the 21 classes and returns its three most likely categories. It is scored with the same macro-F1 on the same test set, as a second baseline next to the trained model.
+2. **An auxiliary job over a corpus.** A clerk asks in plain words about earlier cases ("what did the court decide when a non-working pensioner in Chernihiv region claimed the supplement for living on contaminated territory?") and gets an answer drawn from the most similar passages of past rulings, citing the ruling ids. Its metrics are retrieval metrics and an answer metric on an evaluation set (§5.4).
+
+**Corpus:** the full text of **400 first rulings of the training period** (January–September 2021), drawn with the seed from the DVC-versioned sample. Public open data, depersonalized by the register; judge names, category codes and case numbers are masked as in the features. The law corpus planned in Lab 1 (the КАС and key laws) was dropped (§7.1): the rulings are already versioned, and a question about a ruling has a known relevant document, while law texts need a new ingestion path and offer no ground truth for which article a claim needs.
+
 ### 5.2 Data
 
 **Source.** ЄДРСР open data on data.gov.ua, published by the State Judicial Administration: one archive per year (2006–2026 are available), refreshed monthly, each holding `documents.csv` (one row per court document: `doc_id`, `court_code`, `judgment_code`, `justice_kind`, `category_code`, `cause_num`, `adjudication_date`, `receipt_date`, `doc_url`, `status`, `date_publ`) and dictionaries. Texts are RTF files (cp1251) behind `doc_url`.
@@ -105,13 +112,17 @@ Single-label multi-class **text classification**: given the claim text at regist
 | Time axis | Every case has an event time (filing date or first-ruling date), so the data splits into monthly batches; Lab 2 ingests "the next month" and Lab 4 replays 2022 as drift. |
 | Enough history | 2006–2026 are published; we use 2021–2023 (1.27M cases). Train on Jan–Sep 2021, validate on Oct–Dec 2021, test on Jan–Feb 2022, and replay Mar 2022–Dec 2023 (22 months) as production. |
 | Labels with a known delay | Production: immediate (the clerk). Replay: the label arrives with the first ruling's publication (p50 3 days, p90 5–47 days) plus up to one month until the next snapshot. |
-| Text surface / corpus | The task is text: the rulings themselves. For Lab 3 retrieval: the Code of Administrative Procedure (КАС), the laws most cited by the top categories (pension provision of discharged servicemen, the Chernobyl status law, the Tax Code) from zakon.rada.gov.ua, and the category dictionary `cause_categories.csv`. |
+| Text surface / corpus | The task is text: the rulings themselves. For Lab 3 retrieval: the full text of 400 training-period rulings of the sample (§5.1); the category dictionary `cause_categories.csv` names the classes in the LLM prompt. |
 
 ### 5.3 Techniques
 
 **Baseline (rule).** Find the party type in the claim's opening with keyword rules: the defendant ("до <defendant> про …"), or, if no agency is named there, the agency in the first 300 characters (e.g. the tax service suing a company). Types: pension fund, military and recruitment, tax, police, customs, migration, social protection, enforcement, local council, other. Predict the three categories most frequent for that type in the training period. It is also the runtime fallback.
 
 **Candidate.** TF-IDF on word 1–2-grams and character 3–5-grams of the claim section, plus one-hot party type and court, into multinomial logistic regression with balanced class weights (C = 5). It is fast on CPU (well under the latency budget) and easy to reproduce. The vectorizer is part of the model artifact, so text processing is identical in training and serving. Probability calibration: **Assumption:** checked on the validation set in Lab 4, before probabilities are shown to clerks; Lab 2 reports top-k metrics only.
+
+**LLM baseline (Lab 3).** `gpt-6-luna` through the OpenAI API, zero-shot, temperature 0, `reasoning_effort="none"` (no hidden reasoning tokens). The prompt (`prompts/classify.txt`) lists the 21 classes by their full path in the register's dictionary (`prompts/categories.tsv`: parent → subcategory, so the two Chernobyl categories differ by "pension" vs "social protection"), then the claim cut at 4,000 characters; the reply is JSON with three codes.
+
+**Retrieval (Lab 3).** Full ruling text → chunks of 3,200 characters with 100 characters of overlap, cut at a space → `intfloat/multilingual-e5-small` embeddings (384 dimensions, CPU, with the model's `query:` / `passage:` prefixes) → pgvector in the existing PostgreSQL, exact cosine search, top 5 → `gpt-6-luna` answers from those chunks (`prompts/rag_answer.txt`), citing ruling ids or replying "Не знайдено". Every setting is in `RetrievalConfig` and `RagConfig` (`src/courtcls/config.py`).
 
 **Features.**
 
@@ -134,6 +145,8 @@ Every feature comes from the request itself, so serving needs no lookup. The fea
 
 **Lab 2 implementation.** `courtcls.train` applies the split to `event_date` and `available_date` in the feature table (row counts per set are logged as MLflow parameters). Sets: train 3,765 cases, validation 1,205, test 784; 1,230 cases (17.6%) fall in no set because they were published after their set's end (2021 publication lag p90: 315 days). The 21 classes are the 20 most frequent categories of the training period plus "other" (the 20 cover 81.7% of training cases). Parameters are in `src/courtcls/config.py`. The rule and the model are scored on the same validation and test sets; results are in §7.2. The first registered version takes the alias `champion` directly; the challenger gates below apply from Lab 4, when a second model exists.
 
+**Lab 3 evaluation.** The LLM baseline uses the split, the labels and the metric function (`model.scores`) of the trained model, and logs to the same MLflow experiment under the same metric names. Retrieval is evaluated on **40 questions** (`data/eval/rag_questions.jsonl`), each written by `gpt-6.1-terra` from one corpus ruling, which is its relevant document, with a reference answer, and read by hand. Code drops any question that shares five consecutive words with its ruling (11 of 51), so retrieval cannot succeed by string overlap. Metrics: hit rate at 1, 3 and 5 and MRR, computed in code; an answer score by an LLM judge (`gpt-6.1-terra`, a stronger model than the answering one, prompt hashed); a grounded answer score that credits an answer only when it cites the right ruling; and the rate of citations to rulings that were never retrieved. One parameter, the chunk size, takes four values (400, 800, 1,600, 3,200 characters) with everything else fixed (§7.2). Every evaluation is one MLflow run in `ua-court-rag` with all settings, prompt hashes, the index key, tokens, cost and p50/p95 latency.
+
 **New vs current model.** Every month, the challenger (trained on the last 12 months) and the champion are scored on the newest fully-labelled month (M−2). Promote by moving the MLflow alias `champion` only if: macro-F1 ≥ champion + 0.01, no class loses more than 5 points of recall, top-3 accuracy ≥ 0.95, and p95 latency ≤ 300 ms. Otherwise the champion stays and the result is logged.
 
 ### 5.5 Human in the loop
@@ -147,21 +160,22 @@ Every feature comes from the request itself, so serving needs no lookup. The fea
 
 ### 6.1 High-level design
 
-The three diagrams use the component names of §6.2; Mermaid sources are kept here so the diagrams change together with the text.
+The diagrams use the component names of §6.2; Mermaid sources are kept here so the diagrams change together with the text.
 
 **System context.** The system is one box; everything around it belongs to someone else. In the replay, labels come from the register metadata; in production they come back from the clerk.
 
 ```mermaid
 flowchart LR
     DSA["ЄДРСР register<br/>State Judicial Administration<br/>monthly snapshots on data.gov.ua + ruling texts"]
-    RADA["zakon.rada.gov.ua<br/>legislation (from Lab 3)"]
+    LLMAPI["LLM provider API<br/>OpenAI gpt-6-luna (from Lab 3)"]
     CMS["Court case-management system<br/>clerk at registration<br/>(replay script in the labs)"]
     ENG["ML engineer on duty<br/>e-mail / Telegram"]
 
     SYS["<b>ua-court-classifier</b><br/>ingests, trains, serves, monitors"]
 
     DSA -- "case metadata, category_code labels, first-ruling texts" --> SYS
-    RADA -- "law texts for retrieval" --> SYS
+    SYS -- "prompts: claim or question + retrieved rulings" --> LLMAPI
+    LLMAPI -- "answers, token counts" --> SYS
     CMS -- "claim text, court, defendant" --> SYS
     SYS -- "top-3 categories + probabilities" --> CMS
     CMS -- "clerk's final category (label)" --> SYS
@@ -200,7 +214,7 @@ flowchart TB
     subgraph L6["6 · Inference"]
         RT["real-time<br/>category-api"]
         BT["batch<br/>monthly replay"]
-        EXP["explain (Lab 3)<br/>pgvector + LLM via API"]
+        EXP["answers about past cases (Lab 3)<br/>pgvector over rulings + LLM via API"]
     end
     CONS["Consumer<br/>court case-management system<br/>(replay script in the labs)"]
     subgraph L7["7 · Monitoring and retraining loop"]
@@ -229,7 +243,7 @@ flowchart TB
     subgraph HOST["Laptop: Docker Desktop (Labs 2–3) → Minikube (from Lab 4) · cloud: Amazon EKS"]
         MINIO["MinIO<br/>raw · clean · features · DVC remote · MLflow artifacts<br/><i>Amazon S3</i>"]
         PG["PostgreSQL<br/>clean.cases · features.case_features · Airflow, MLflow metadata<br/><i>Amazon RDS</i>"]
-        VEC["pgvector<br/>in PostgreSQL, Lab 3<br/><i>OpenSearch Serverless</i>"]
+        VEC["pgvector<br/>in PostgreSQL: rag.chunks, Lab 3<br/><i>OpenSearch Serverless</i>"]
         AF["Airflow<br/>ingest_monthly · monitor_monthly (Lab 4)<br/><i>Amazon MWAA</i>"]
         MLF["MLflow<br/>tracking + model registry<br/><i>SageMaker with MLflow</i>"]
         API["category-api<br/>FastAPI + model<br/><i>pod on Amazon EKS</i>"]
@@ -237,7 +251,7 @@ flowchart TB
         EV["Evidently<br/>drift reports<br/><i>SageMaker Model Monitor</i>"]
         PROM["Prometheus, Grafana<br/>metrics, dashboards, alerts<br/><i>Amazon CloudWatch</i>"]
     end
-    LLM["LLM via API (Lab 3)<br/><i>Amazon Bedrock</i>"]
+    LLM["LLM via API (Lab 3): OpenAI gpt-6-luna<br/><i>Amazon Bedrock</i>"]
 
     DVC -- "push / pull snapshots" --> MINIO
     MINIO ~~~ AF
@@ -246,12 +260,29 @@ flowchart TB
     AF ~~~ API
     MLF ~~~ REGY
     API ~~~ PROM
-    API -. "explanations (Lab 3)" .-> LLM
+    API -. "answers (Lab 3)" .-> LLM
 
     classDef svc fill:#e6f2fb,stroke:#1f4fa3,color:#0b2a66
     classDef model fill:#1f4fa3,stroke:#0b2a66,color:#ffffff
     class MINIO,PG,VEC,AF,MLF,EV,PROM,REGY,DVC,LLM svc
     class API model
+```
+
+**Retrieval pipeline (Lab 3).** Ingestion on top, the query path below; one configuration (`RetrievalConfig` in `src/courtcls/config.py`) holds the chunk size, overlap, embedding model and top-k for both.
+
+```mermaid
+flowchart LR
+    subgraph ING["Ingestion · make index"]
+        C["Corpus<br/>400 training-period rulings<br/>DVC sample 10f33f94…"] --> CH["Chunk<br/>3,200 characters, overlap 100"] --> EM["Embed<br/>multilingual-e5-small, CPU"] --> IX["Index: pgvector<br/>rag.chunks · rag.indexes<br/>key = hash(settings, data version)"]
+    end
+    subgraph QP["Query path · make rag-eval"]
+        Q["Question<br/>clerk / evaluation set"] --> QE["Embed<br/>same model"] --> R["Retrieve top-k<br/>k = 5, cosine"] --> L["LLM gpt-6-luna via API<br/>prompts/rag_answer.txt (hashed)"] --> A["Answer citing ruling ids<br/>tokens, cost, latency → MLflow"]
+    end
+    CFG[["RetrievalConfig<br/>chunk size · overlap<br/>embedding model · top-k"]]
+    IX -- "nearest chunks" --> R
+    CFG -.-> CH
+    CFG -.-> EM
+    CFG -.-> R
 ```
 
 ### 6.2 Infra
@@ -265,8 +296,8 @@ Local stack from the course reference table; the cloud columns name the managed 
 | Warehouse (`clean.cases`, feature table `features.case_features`) | PostgreSQL 16 | Amazon RDS | Cloud SQL | Azure Database for PostgreSQL | Lab 2 |
 | Orchestrator (DAG `ingest_monthly`; `monitor_monthly` from Lab 4) | Apache Airflow 3.3.1, LocalExecutor | Amazon MWAA | Cloud Composer | Azure Data Factory | Lab 2 |
 | Experiment tracking and model registry | MLflow 3.16.1 (PostgreSQL backend, MinIO artifacts) | SageMaker with MLflow | Vertex AI Experiments and Model Registry | Azure ML with MLflow | Lab 2 |
-| Vector store (legal corpus) | pgvector 0.8.7 | OpenSearch Serverless vector search | Vertex AI Vector Search | Azure AI Search | Lab 3 |
-| LLM inference (explanations) | LLM via API | Amazon Bedrock | Vertex AI generative AI | Azure OpenAI | Lab 3 |
+| Vector store (past rulings, `rag.chunks`) | pgvector 0.8.7 | OpenSearch Serverless vector search | Vertex AI Vector Search | Azure AI Search | Lab 3 |
+| LLM inference (baseline, answers) | OpenAI API, `gpt-6-luna` (any OpenAI-compatible server) | Amazon Bedrock | Vertex AI generative AI | Azure OpenAI | Lab 3 |
 | Container registry | Minikube's built-in registry | Amazon ECR | Artifact Registry | Azure Container Registry | Lab 4 |
 | Kubernetes cluster (runs `category-api`) | Minikube 1.33.1 | Amazon EKS | GKE | AKS | Lab 4 |
 | Model service `category-api` (FastAPI + model) | Pod on Minikube | Pod on EKS | Pod on GKE | Pod on AKS | Lab 4 |
@@ -277,13 +308,19 @@ Where it runs: in Labs 2–3 these components run as containers on Docker Deskto
 
 **Lab 2 stack.** `docker-compose.yml`, started by `make up`: MinIO (`pgsty/silo:RELEASE.2026-09-16T00-00-00Z`, buckets `dvc` and `mlflow`), PostgreSQL 16 (databases `warehouse`, `airflow`, `mlflow`), Airflow 3.3.1 (`standalone`, LocalExecutor, metadata in PostgreSQL) and the MLflow 3.16.1 tracking server (backend store PostgreSQL, artifact store MinIO, artifacts proxied by the server). Ports, bound to 127.0.0.1: MinIO 9000 (console 9001), PostgreSQL 5433, MLflow 5001, Airflow 8080. Training runs on the host (`make train`) against the MLflow server.
 
+**Lab 3 additions.** PostgreSQL runs `pgvector/pgvector:0.8.7-pg16-trixie`: PostgreSQL 16 with the extension, on the same Debian release (glibc 2.41) as the earlier `postgres:16` image, so the existing databases keep valid collations. `make index` enables the extension in `warehouse` as the superuser and writes the schema `rag`. Embeddings run on the host CPU (`rag` dependency group; CPU-only PyTorch on Linux). The LLM is the OpenAI API; the key is `OPENAI_API_KEY` in `.env`.
+
 Not used: a feature store. Every feature comes from the request, so the feature table in PostgreSQL is enough (§5.3, §7.1).
 
 Not needed: Kafka and Spark — the source publishes monthly, and peak load is ~10 requests/s.
 
 ### 6.3 Performance
 
-**Online for the consumer, batch for the replay.** The clerk waits for the suggestion while filling in the card, so `category-api` answers synchronously (p95 ≤ 300 ms; the p90 ruling is ~9,400 characters, and TF-IDF + logistic regression scores it in milliseconds). Batch scoring of a monthly batch (10k–56k cases, minutes on CPU) is used for the replay, backfills and monitoring. Throughput target: 10 requests/s on one replica (**Assumption:** confirmed by a load test in Lab 4). The 300 ms budget covers the suggestion only; the LLM explanation (Lab 3) is a separate call with its own budget.
+**Online for the consumer, batch for the replay.** The clerk waits for the suggestion while filling in the card, so `category-api` answers synchronously (p95 ≤ 300 ms; the p90 ruling is ~9,400 characters, and TF-IDF + logistic regression scores it in milliseconds). Batch scoring of a monthly batch (10k–56k cases, minutes on CPU) is used for the replay, backfills and monitoring. Throughput target: 10 requests/s on one replica (**Assumption:** confirmed by a load test in Lab 4). The 300 ms budget covers the suggestion only; the LLM answer (Lab 3) is a separate call with its own budget, p95 ≤ 5 s.
+
+**Measured in Lab 3** (OpenAI API, 8 requests in parallel): LLM classification p50 1.15 s / p95 2.90 s per case (784 calls); retrieval (embedding the question on CPU + pgvector search) p50 0.009 s / p95 0.013 s; answer p50 1.52 s / p95 3.58 s (40 calls, 3,200-character chunks). The answer meets its 5 s budget; LLM classification could not meet the 300 ms suggestion budget, which is one more reason the trained model stays the classifier.
+
+**Inference: an API, not self-hosted (Lab 3).** Money: about $0.00015 per classified case and $0.0006 per answer (cold cache), no hardware. Latency: as measured above, with no GPU to run or keep warm. Self-hosting on this laptop means vLLM on the CPU in a locally built image with a 0.5–1.5B model: ~7 GB of memory, seconds per call even for short prompts, and too weak for Ukrainian legal text; a GPU machine is not available. Privacy: the corpus is public open data, so sending it to an API exposes nothing; production would receive real, non-depersonalized claims and would need a provider under the court's control (Azure OpenAI or Bedrock in an EU region, or vLLM inside the court's infrastructure). Reproducibility, the cost we accepted: the provider can change the model behind its name, and answers are not bit-deterministic at temperature 0 (macro-F1 0.449 and 0.454 for the same prompts). Each run logs the model id and the prompt hashes, and rerunning the LLM baseline shows a provider-side change as a shift in its metric.
 
 ### 6.4 Security
 
@@ -320,7 +357,7 @@ Monthly estimate of the AWS column in **eu-central-1 (Frankfurt)**, the region c
 | Amazon EKS | 1 cluster, $0.10/h | 73.00 |
 | Amazon EC2 (EKS nodes) | 2 × t3.medium Linux on-demand, $0.048/h | 70.08 |
 | Amazon RDS for PostgreSQL | db.t4g.micro Single-AZ, $0.019/h + 20 GB gp3, $0.137/GB-month | 16.61 |
-| Amazon Bedrock | Pixtral Large 25.02 (**Assumption:** the model is chosen in Lab 3): 10.8M input tokens, $0.002/1K + 1.08M output tokens, $0.006/1K | 28.08 |
+| Amazon Bedrock | Pixtral Large 25.02 (Lab 1 estimate; Lab 3 measured an OpenAI model instead, below): 10.8M input tokens, $0.002/1K + 1.08M output tokens, $0.006/1K | 28.08 |
 | Amazon CloudWatch | 20 metrics, $0.30; 5 GB logs, $0.63/GB + 1-month storage; 10 standard alarms, $0.10; 1 dashboard | 10.17 |
 | SageMaker Processing (Model Monitor) | 30 jobs × 1 h on ml.m5.large + 1 GB gp2 | 4.26 |
 | Amazon S3 | 60 GB Standard, $0.0245/GB-month | 1.47 |
@@ -339,6 +376,16 @@ Left out of the calculator estimate, each under $4: node disks (2 × 20 GB gp3, 
 
 The usage-driven lines are small, so a large error would most likely come from LLM volume: explanations for every case with the full ruling text (~10k input tokens) would raise Bedrock from $28 to ~$870.
 
+**Measured in Lab 3.** The LLM runs on the OpenAI API, `gpt-6-luna` at $0.10 per 1M input tokens ($0.01 cached) and $0.50 per 1M output tokens (OpenAI pricing page, 2026-12-10); every run logs the tokens the provider reports and the cost computed from them.
+
+| Request | Tokens per request (in / out) | Cost per request | Run |
+|---|---|---|---|
+| LLM classification of one case | 1,400 / 19 | $0.000145 cold, $0.000044 with the provider's prompt cache | 784 cases: $0.113 cold, $0.035 cached |
+| Answer from 5 retrieved chunks (3,200 characters each) | 5,450 / 56 | $0.00057 cold; $0.00011 measured, with 95% of the input cached | 40 questions: $0.0043 |
+| Judge (evaluation only, `gpt-6.1-terra`) | 351 / 54 | $0.00062 | 40 questions: $0.0248 |
+
+At the usage assumed above (3.6k answers a month), the answers cost about $2 a month on `gpt-6-luna` even without the cache, against the $28 Bedrock line; the LLM stays a negligible part of the total. Retrieval adds no per-request cost: the embedding model and pgvector run on the CPU of existing machines (indexing 400 rulings takes ~1 minute).
+
 ### 6.8 Integration points
 
 | Party | Role | Contract |
@@ -347,7 +394,7 @@ The usage-driven lines are small, so a large error would most likely come from L
 | ЄДРСР file server (od.reyestr.court.gov.ua) | Upstream of the ruling texts | One RTF (cp1251) per `doc_url`; downloaded at most 4 at a time with 0.3 s pauses and cached; a text the server no longer serves is replaced by a spare from the same month's draw. |
 | `ingest_monthly` → training (internal) | Producer and consumer of the feature table | `features.case_features`: one row per case and `feature_version`, columns fixed in `courtcls.warehouse`. Training reads one `feature_version` and refuses rows that mix `data_version`s. A new feature or a change in its code means a new `feature_version`. |
 | Court case-management system | Downstream consumer (hypothetical) | `POST /v1/suggest` `{claim_text, court_code, defendant}` → `{top3: [{category_code, name, probability}], model_version, fallback}`; p95 ≤ 300 ms; advisory only. The clerk's final choice comes back through `POST /v1/feedback`. |
-| zakon.rada.gov.ua | Upstream for the Lab 3 legal corpus | Public law texts; re-fetched when a law changes; version recorded per index build. |
+| OpenAI API | Upstream LLM provider (Lab 3) | `POST /v1/chat/completions` (OpenAI-compatible: a vLLM server or another provider is a change of `base_url` and `model` in `LLMConfig`); key in `.env`; no SLA for this project. The model can change behind its name: rerunning `make llm-baseline` and comparing its metric with the logged run detects it. |
 
 ### 6.9 Risks and uncertainties
 
@@ -369,7 +416,10 @@ The usage-driven lines are small, so a large error would most likely come from L
 | Alternative | Pros | Cons | Decision |
 |---|---|---|---|
 | Final decisions instead of first rulings as input | Longer texts, more context | Contain the outcome (leakage) and appear months after filing, misaligning the time axis with registration | Rejected |
-| Zero-shot LLM classification from category descriptions | No training; can name new categories | ~1 s+ per call, per-token cost, non-deterministic, harder to version and compare | Rejected as the classifier; an LLM explains suggestions in Lab 3 |
+| Zero-shot LLM classification from category descriptions | No training; can name new categories | ~1 s+ per call, per-token cost, non-deterministic, harder to version and compare | Rejected as the classifier; measured as the LLM baseline in Lab 3: macro-F1 0.454 vs 0.611, p95 2.9 s (§7.2) |
+| Self-hosted LLM (vLLM, Unsloth) instead of an API | No per-token cost; data stays local; weights pinned | On this Mac: CPU only, a locally built vLLM image, a 0.5–1.5B model in ~7 GB of memory, weak on Ukrainian legal text; Unsloth needs an NVIDIA GPU; no GPU machine available | Rejected in Lab 3; the OpenAI-compatible client makes a later switch a configuration change (§6.3) |
+| Law corpus (КАС and key laws) for retrieval | Explains a category with cited articles | A new ingestion path from zakon.rada.gov.ua; no ground truth for which article a claim needs, so retrieval cannot be scored | Rejected in Lab 3; the past rulings are the corpus (§5.1) |
+| Qdrant instead of pgvector | Dedicated vector database, approximate search at scale | One more service to run and back up; a few thousand chunks need neither approximate search nor scale | Rejected; pgvector reuses the PostgreSQL already in the stack |
 | Fine-tuned multilingual transformer | Likely higher macro-F1 on paraphrased claims | Needs a GPU, slower to serve and retrain monthly | Deferred; can enter later as a challenger through the same gates |
 | Streaming ingestion (Kafka) | Lower data latency | The source publishes monthly snapshots; nothing to stream | Rejected |
 | Feast feature store (Lab 2 optional point) | Point-in-time joins and an online store out of the box | Every feature comes from the request; the one windowed feature (`court_category_prior_90d`) did not justify another service | Rejected in Lab 2; revisit if a feature needs a lookup at serving time |
@@ -387,6 +437,27 @@ Registered version 1 of `ua-court-classifier` (alias `champion`), MLflow run `fb
 
 The model beats the rule on every metric, but misses the §3 targets: macro-F1 0.61 < 0.70 and top-3 accuracy 0.93 < 0.95. **Assumption:** the 500-cases-per-month sample (37 training cases in the smallest of the 20 classes) limits it; a larger sample or tuning is tried before the targets are revised. `make reproduce` rebuilt the version from its tags with test macro-F1 0.6106 (difference 0.0000, tolerance 0.005).
 
+**LLM baseline (Lab 3).** Same test set and metric function, run `269d79c947f7454da415cfa284b390bd`, commit `33f7f97`, `gpt-6-luna` zero-shot, prompt `prompts/classify.txt`:
+
+| Test set, 784 cases | macro-F1 | top-1 accuracy | top-3 accuracy |
+|---|---|---|---|
+| Rule baseline | 0.152 | 0.399 | 0.821 |
+| LLM zero-shot | 0.454 | 0.592 | 0.820 |
+| Logistic regression (TF-IDF) | 0.611 | 0.726 | 0.926 |
+
+The trained model stays the classifier. A rerun with identical prompts gave macro-F1 0.449, so ±0.005 is the LLM's own noise.
+
+**Retrieval: one parameter, chunk size (Lab 3).** Overlap 100, top-k 5, 40 questions, commit `aa10bc2`, experiment `ua-court-rag`:
+
+| Chunk size (characters) | Chunks | hit@1 | hit@5 | MRR | Answer score | Grounded answer score | "Not found" |
+|---|---|---|---|---|---|---|---|
+| 400 | 8,097 | 0.50 | 0.80 | 0.62 | 0.09 | 0.09 | 0.85 |
+| 800 | 3,564 | 0.55 | 0.80 | 0.65 | 0.24 | 0.24 | 0.65 |
+| 1,600 | 1,760 | 0.73 | 0.85 | 0.77 | 0.60 | 0.59 | 0.28 |
+| **3,200** | 956 | 0.63 | 0.85 | 0.72 | **0.75** | **0.71** | 0.20 |
+
+Small chunks separate the case description from the court's decision at the end of the ruling, so the right ruling is found but its decision is not in the retrieved text and the answer is "not found". Ranking peaks at 1,600 characters because the embedding model reads only 512 tokens (~1,500 characters). 3,200 is the default: the answer is the output and hit@5 is equal. On a hand check of 10 answers the judge agreed with the hand grade on 9; the tenth was a right-sounding answer from the wrong ruling, which the grounded score does not credit.
+
 ### 7.3 Performance benchmarks
 
 _Placeholder — filled in Lab 4._
@@ -394,6 +465,6 @@ _Placeholder — filled in Lab 4._
 ### 7.4 Milestones
 
 - **Lab 2:** the Airflow DAG `ingest_monthly` loads each monthly batch of the DVC-versioned sample into the warehouse behind a quality gate; `make train` trains the baseline and the TF-IDF model, tracked and registered in MLflow with data version and commit, and `make reproduce` rebuilds a registered version.
-- **Lab 3:** a retrieval component over the КАС and the key laws in pgvector explains each suggestion with cited articles, with an evaluation set and per-run cost and latency.
+- **Lab 3:** the LLM does the model's task zero-shot as a second baseline (macro-F1 0.454 vs 0.611), and a retrieval component over 400 past rulings in pgvector answers questions about earlier cases with cited rulings, evaluated on 40 questions (hit rate, MRR, judge and grounded scores), with versioned prompts and per-run cost and latency.
 - **Lab 4:** `category-api` runs on Minikube and computes its features from the request; Evidently, Prometheus and Grafana watch the 2022 replay, and the March 2022 shift (replayed as it happened, or injected on demand) reaches the ML engineer as an alert.
 - **Lab 5:** an agent for the clerk takes a claim, calls `category-api` and the explanation service, finds similar past cases and drafts the registration card, with traces and a ten-task evaluation.

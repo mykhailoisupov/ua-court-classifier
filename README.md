@@ -4,6 +4,7 @@ When a new administrative claim reaches a Ukrainian court, a clerk assigns it a 
 This project designs a system that reads the claim text and suggests the three most likely categories with their confidence, which the clerk confirms or corrects.
 Claims themselves are not public, so the model learns from the first ruling of each case in the Unified State Register of Court Decisions (ЄДРСР), which restates the claim and carries the official category code.
 The system replays the register month by month: it ingests each new monthly batch, retrains, and monitors drift such as the change in caseload after martial law began in 2022.
+An LLM component sits next to the model: the same task done zero-shot as a baseline, and retrieval over past rulings that answers a clerk's questions with cited rulings ([LLM component](#llm-component)).
 It is built over five labs of the KSE MLOps course; the design is in [`docs/design.md`](docs/design.md).
 
 ## How it fits together
@@ -26,6 +27,11 @@ extract → validate → transform → load → quality_check → build_features
                                                               ▼
                        MLflow tracking server (runs) + model registry (alias champion)
                        backend store PostgreSQL, artifact store MinIO bucket "mlflow"
+
+LLM component (logged to the same MLflow server)
+  make llm-baseline   features.case_features (test) → gpt-6-luna zero-shot → same metrics as the model
+  make index          data/raw/sample → 400 training rulings → chunks → e5 embeddings → pgvector (PostgreSQL)
+  make rag-eval       40 questions → top-5 chunks → gpt-6-luna answer → judge → hit rate, MRR, answer score
 ```
 
 ## Quickstart
@@ -40,7 +46,14 @@ make data         # dvc pull: the raw sample from the MinIO remote, verified aga
 make ingest-all   # run the pipeline for all 14 months (~7 min)
 make train        # baseline + model, logged to MLflow, registered with alias champion (~4 min)
 make reproduce    # rebuild the champion from its data version and commit, compare the metric
+
+# LLM component: put your key in .env as OPENAI_API_KEY first
+make llm-baseline # the test set classified zero-shot by the LLM (~3 min, ~$0.11)
+make index        # retrieval index over 400 rulings; prints the document and chunk counts (~1 min)
+make rag-eval     # retrieval and answer metrics on data/eval/rag_questions.jsonl (~1 min, ~$0.03)
 ```
+
+`make index` and `make rag-eval` use the `rag` dependency group (sentence-transformers on CPU, ~0.5 GB model download on first use); `make setup` and CI do not install it.
 
 One month at a time: `make ingest MONTH=2021-06`, then `make counts MONTH=2021-06`.
 `make down` stops the stack; the data stays in Docker volumes.
@@ -274,6 +287,130 @@ The other ~1,600 non-zero features, mostly character pieces, add about 2.8 toget
 
 **A case it gets wrong.** Ruling 103165141 (same court, January 2022) is labelled **40148** (mandatory state pension insurance). The model answers 40149 (persons discharged from public service, 0.74) and puts 40148 second (0.13). Its claim says only that a person sues the regional Pension Fund office "про визнання протиправною бездіяльність та зобов'язання вчинити дії" (to declare its inaction unlawful and oblige it to act). Nothing in the text says which pension is at stake, so the text cannot separate the two pension categories. This pair is the most common error: 38 of the 215 test mistakes are 40148 ↔ 40149. Top-3 accuracy still counts the case as a hit.
 
+## LLM component
+
+An LLM is treated like the trained model: its settings are versioned, its prompts are files whose hash is logged, every run goes to the same MLflow server, it is scored on a set that can be rerun, and each run records tokens, cost and latency. It does two jobs.
+
+| Job | What it does | Metric | Command |
+|---|---|---|---|
+| **LLM baseline** | the model's own task, zero-shot: the LLM reads the claim and the list of the 21 classes and names its three most likely categories | macro-F1, top-1, top-3 on the same test set as the model | `make llm-baseline` |
+| **Retrieval over past rulings** | a clerk asks about earlier cases in plain words; the system finds the most similar passages of past rulings and the LLM answers from them, citing the ruling id | hit rate at k, MRR, answer score | `make index`, `make rag-eval` |
+
+**Inference: an API.** `gpt-6-luna` through the OpenAI API, `reasoning_effort="none"` (no hidden reasoning tokens are billed), temperature 0. The code talks the OpenAI-compatible protocol, so a vLLM server or a Databricks endpoint is a change of `base_url` and `model` in `LLMConfig`, not of code. The key is `OPENAI_API_KEY` in `.env`. Self-hosting was rejected: on this Mac, vLLM needs a locally built CPU image, ~7 GB of memory and a 0.5–1.5B model, too weak for Ukrainian legal text ([`docs/design.md`](docs/design.md) §7.1).
+
+**Configuration.** Every setting is in [`src/courtcls/config.py`](src/courtcls/config.py): `LLMConfig` (server, model, prices, parallel requests), `LLMBaselineConfig`, `RetrievalConfig` (corpus size, chunk size, overlap, embedding model, top-k) and `RagConfig` (evaluation set, prompt files, judge). Each run logs all of them as parameters.
+
+**Prompts** are files in [`prompts/`](prompts/). Each run logs the SHA-256 of every prompt file it used as a parameter (`prompt_sha256`, `answer_prompt_sha256`, …) and the files themselves as artifacts. Editing a prompt gives a new hash and a new run; the old run stays reproducible from its commit.
+
+| File | Used by | Role |
+|---|---|---|
+| `prompts/classify.txt` + `prompts/categories.tsv` | LLM baseline | instructions + the 21 classes with their full names from the register's dictionary (parent → subcategory, so 40151 "Chernobyl, pension" and 40157 "Chernobyl, social protection" differ) |
+| `prompts/rag_answer.txt` | retrieval | answer only from the retrieved passages, cite the ruling id, else say "Не знайдено" |
+| `prompts/rag_judge.txt` | retrieval | the judge: score an answer 0/1/2 against the reference |
+| `prompts/rag_question.txt` | evaluation set | how the questions were written |
+
+### LLM baseline
+
+Same split, labels and metric function (`model.scores`) as the trained model, logged to the same experiment `ua-court-classifier` under the same metric names, so the runs sit in the same columns of the MLflow table. The claim is cut at 4,000 characters (90th percentile 8,600).
+
+| Test set, 784 cases | macro-F1 | top-1 accuracy | top-3 accuracy |
+|---|---|---|---|
+| Rule baseline | 0.152 | 0.399 | 0.821 |
+| LLM zero-shot, `gpt-6-luna` | 0.454 | 0.592 | 0.820 |
+| Logistic regression (champion) | **0.611** | **0.726** | **0.926** |
+
+Run `269d79c947f7454da415cfa284b390bd` (commit `33f7f97`): 784 calls, 0 errors, 0 unusable replies, 1.10M input and 15k output tokens, latency p50 1.15 s / p95 2.90 s per call, 8 in parallel.
+
+The trained model stays the classifier: it is better on every metric, answers in milliseconds and costs nothing per case. The LLM beats the rule by 0.30 macro-F1 without seeing a single labelled case, which is what a zero-shot baseline is for.
+
+Two things the runs show:
+
+- **Cost depends on the provider's prompt cache.** The first full run cost **$0.113** (cold). The second, with the same prompts, cost **$0.035**: 84% of the input tokens were served from OpenAI's cache at a tenth of the price. The run logs `tokens_cached`, so the cost is computed from what the provider reports.
+- **Temperature 0 is not deterministic through an API.** The same prompts gave macro-F1 0.449 and 0.454. A difference of 0.005 between two LLM runs is noise; the gap to the trained model is not.
+
+### Retrieval over past rulings
+
+```
+ingestion (make index)                                   query path (make rag-eval)
+DVC files data/raw/sample                                question (evaluation set)
+  → 400 training-period rulings, seed 20261103             → embed (same model, "query: ")
+  → full text, masked like the features                    → pgvector: 5 nearest chunks (cosine)
+  → chunks of 3,200 characters, overlap 100                → prompts/rag_answer.txt with the chunks
+  → embed: intfloat/multilingual-e5-small, CPU            → gpt-6-luna → answer citing [ruling id]
+  → PostgreSQL + pgvector: rag.chunks, rag.indexes         → judge gpt-6.1-terra, prompts/rag_judge.txt
+        settings in RetrievalConfig, one file              → metrics, cost, latency → MLflow ua-court-rag
+```
+
+**Corpus.** The full text of **400 rulings** of the training period (event date before 2021-10-01), drawn with the seed from the DVC-versioned sample (`10f33f94…dir`). Public: the register is open data, parties are depersonalized by the register, and judge names, category codes and case numbers are masked as in the features. Test-period rulings are not in the corpus.
+
+**Chunks.** A ruling is too long to embed or to pass to the LLM whole, so it is cut into chunks: pieces of about `chunk_size` characters, cut at a space, each repeating the last `overlap` characters of the one before so that a sentence on a border is not lost. Each chunk gets its own vector; retrieval returns chunks, not whole rulings.
+
+**Rebuilding the index.** One command, after `make up`, `make data` and `make ingest-all`:
+
+```
+$ make index
+index af78c5af3118 (chunk_size=3200, overlap=100, intfloat/multilingual-e5-small, data 10f33f94dde1a55299d4382cc4e420ce.dir)
+documents: 400  chunks: 956
+```
+
+The index key is a hash of the settings and the data version. The table `rag.indexes` records, per key, the settings, the data version, the counts and the build time; indexes with different settings live side by side. `make rag-eval` refuses to run when the index for the current settings and data does not exist, so the index evaluated is the index the settings describe. A rebuild deletes and reinserts one key in a transaction (idempotent). Search is exact (no approximate index): with ~1,000–8,000 chunks it takes ~10 ms.
+
+**Evaluation set.** [`data/eval/rag_questions.jsonl`](data/eval/rag_questions.jsonl): **40 questions**, each written from one ruling of the corpus, which is its relevant document, with a reference answer (what the court decided). They were generated with an LLM (`make rag-questions`, `gpt-6.1-terra`, a stronger model than the one that answers, from `prompts/rag_question.txt`) and read by hand. A question may not quote its ruling: the code drops any question that shares five consecutive words with it (11 of 51 were dropped, e.g. for "осіб звільнених з військової служби"), and the prompt forbids names, case numbers, sums and article numbers. Example (q03):
+
+> Що вирішив суд у справі за позовом непрацюючого пенсіонера до обласного органу Пенсійного фонду на Чернігівщині, який просив визнати незаконною невиплату та зобов'язати нарахувати й виплачувати з жовтня 2020 року доплату до пенсії за проживання на радіоактивно забрудненій території, звернувшись до суду в червні 2021 року?
+>
+> Reference: the court left the claim without motion and gave ten days to fix it: part of the demands was filed after the deadline, without a request to restore it.
+
+**Metrics** (`src/courtcls/rag_eval.py`, one MLflow run per evaluation):
+
+| Metric | Meaning |
+|---|---|
+| `hit_rate_at_k` | share of questions whose ruling has a chunk among the first k retrieved (k = 1, 3, 5) |
+| `mrr` | mean of 1 / rank of the first chunk of the right ruling (0 if not in the top 5): rewards ranking it first |
+| `answer_score` | the judge's score of each answer against the reference, 0/1/2, averaged and divided by 2 |
+| `grounded_answer_score` | the same, counted only when the answer cites the right ruling (see the judge check below) |
+| `cites_unretrieved_rate` | answers citing a ruling the retriever did not return (an invented source) |
+| `not_found_rate` | answers saying "Не знайдено" |
+
+**One parameter, four values: chunk size.** Overlap 100, top-k 5, the same 40 questions; commit `aa10bc2`, experiment `ua-court-rag`:
+
+| chunk size (characters) | chunks | hit@1 | hit@3 | hit@5 | MRR | answer score | grounded score | "not found" | cost per run |
+|---|---|---|---|---|---|---|---|---|---|
+| 400 | 8,097 | 0.50 | 0.73 | 0.80 | 0.62 | 0.09 | 0.09 | 0.85 | $0.024 |
+| 800 | 3,564 | 0.55 | 0.73 | 0.80 | 0.65 | 0.24 | 0.24 | 0.65 | $0.024 |
+| 1600 | 1,760 | **0.73** | 0.80 | **0.85** | **0.77** | 0.60 | 0.59 | 0.28 | $0.027 |
+| **3200** (default) | 956 | 0.63 | **0.85** | **0.85** | 0.72 | **0.75** | **0.71** | **0.20** | $0.029 |
+
+What changed and why:
+
+- **Answers improve with larger chunks.** A question describes the case; the court's decision is at the end of the ruling. With small chunks the retriever finds the chunk describing the claim, and the decision sits in another chunk that was not retrieved, so the LLM correctly says "Не знайдено" (85% of answers at 400 characters). A large chunk holds both.
+- **Ranking peaks at 1,600 and drops at 3,200.** The embedding model reads at most 512 tokens (about 1,500 characters of Ukrainian), so the vector of a 3,200-character chunk describes only its first half.
+- **Chosen: 3,200.** The answer is what the clerk reads, hit@5 is equal, and the cost is $0.002 higher per run. 1,600 is the choice if ranking matters more (e.g. showing a list of rulings instead of an answer).
+- No answer cited a ruling the retriever had not returned, in any run.
+- The costs are those of this sweep, partly served from the provider's cache; an earlier, colder sweep with the same settings cost $0.023–0.047 per run.
+
+**Checking the judge.** 10 answers of the 1,600 run were graded by hand. The judge agreed on 9. The tenth (q32) shows the judge's weakness: the right ruling was not retrieved, the LLM answered from a similar case with the same outcome, and the judge gave 2 because the outcome matched. Most rulings in this corpus are procedural (proceedings opened, claim left without motion), so outcomes repeat. `grounded_answer_score` counts a score only when the answer cites the right ruling, which code checks, not an LLM. The judge is a different, stronger model than the one that answers, and the judge prompt is hashed like every other prompt.
+
+**Cost and latency per evaluation run** (40 questions, default settings, run `16a94ff1ff314833a3cadc470d5313c8`):
+
+| Stage | p50 | p95 | Cost |
+|---|---|---|---|
+| retrieval (embed the question on CPU + pgvector) | 0.009 s | 0.013 s | none (local) |
+| answer, `gpt-6-luna` | 1.52 s | 3.58 s | $0.0043: 5,450 input and 56 output tokens per answer, 95% of the input served from the provider's cache; cold, $0.00057 per answer |
+| judge, `gpt-6.1-terra` | 2.42 s | 4.86 s | $0.0248: $0.00062 per grade (351 input, 54 output tokens) |
+
+Generating the evaluation set once cost $0.22. All Lab 3 API calls together, test and superseded runs included, cost about $0.65.
+
+**Where the code is:**
+
+| File | Holds |
+|---|---|
+| `src/courtcls/llm.py` | the OpenAI-compatible client; tokens, cost and latency per call; prompt rendering and hashing |
+| `src/courtcls/llm_baseline.py` | the LLM baseline run |
+| `src/courtcls/rag.py` | corpus, chunking, embedding, the pgvector index (`make index`), retrieval |
+| `src/courtcls/rag_questions.py` | writes the evaluation set and drops questions that quote their ruling |
+| `src/courtcls/rag_eval.py` | one evaluation run: retrieve, answer, judge, metrics, MLflow |
+
 ## Drift
 
 A model learns the world as it was in its training months. **Drift** is any change after that which makes those months a worse guide. Four kinds matter here, each with an example from this data. **PSI** (population stability index) measures how far a distribution has moved: PSI = Σ (q − p) · ln(q / p) over the bins or categories, with p = share in training and q = share in the new data. Below 0.1 means stable, 0.1–0.25 a moderate shift, above 0.25 a large one.
@@ -355,6 +492,10 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | `src/courtcls/train.py` | one training run: split, fit, evaluate, MLflow logging and registration |
 | `src/courtcls/reproduce.py` | rebuilds a registered version from its tags |
 | `src/courtcls/broken.py` | the deliberately broken batch for the quality-gate test |
+| `src/courtcls/llm.py`, `llm_baseline.py` | the LLM client (tokens, cost, latency) and the LLM baseline run |
+| `src/courtcls/rag.py`, `rag_questions.py`, `rag_eval.py` | the retrieval index, the evaluation set, the evaluation run |
+| `prompts/` | every prompt, as a file whose hash each LLM run logs |
+| `data/eval/rag_questions.jsonl` | the retrieval evaluation set (the only data file in git) |
 | `dags/ingest_monthly.py` | the Airflow DAG |
 | `scripts/` | `run_month.py` (start one month and wait), `counts.py`, `wait_healthy.py` |
 | `docker-compose.yml`, `docker/` | the local stack |
@@ -364,6 +505,9 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 
 - The DVC remote is the MinIO of this Compose stack, so a fresh machine starts with an empty bucket: `make data` retrieves the data once the sample has been pushed to that machine's MinIO (`make data-push` on a machine that has it).
 - Training reads labels from the register; real claims would differ in style from a judge's restatement (training–serving skew, `docs/design.md` §6.9).
+- The retrieval corpus is 400 first rulings, mostly procedural (proceedings opened, claim left without motion), so many answers repeat; the judge cannot tell a right answer from a right-sounding one taken from a similar case, hence `grounded_answer_score`.
+- The evaluation set has 40 questions written by an LLM; a difference of one or two questions (0.025–0.05) between runs is within noise, and API answers vary slightly even at temperature 0.
+- The embedding model reads 512 tokens (~1,500 characters); chunks of 3,200 characters are retrieved by their first half.
 
 ## Maturity scorecard
 
@@ -376,3 +520,6 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | Quality gate present | the broken June batch fails `quality_check`, screenshot of the red task ([Quality gate](#quality-gate)) | Lab 2 |
 | Experiments tracked | every run in MLflow has parameters, metrics, `data_version` and `git_commit` ([Tracking](#tracking-registry-and-lineage)) | Lab 2 |
 | Model registered with lineage | version tagged with `data_version` and `git_commit`, alias `champion`; `make reproduce` within 0.005 ([Tracking](#tracking-registry-and-lineage)) | Lab 2 |
+| LLM component evaluated | 40-question set in `data/eval/`; hit rate at k, MRR, judge and grounded answer scores logged per run in experiment `ua-court-rag`; LLM baseline in `ua-court-classifier` next to the model; chunk-size sweep table ([LLM component](#llm-component)) | Lab 3 |
+| Prompts versioned | prompt files in `prompts/`; their SHA-256 is a parameter of every LLM run (`prompt_sha256`, `answer_prompt_sha256`, `judge_prompt_sha256`, …) and the files are run artifacts | Lab 3 |
+| Cost and latency recorded | every LLM run logs tokens in, cached, out and reasoning, `cost_usd`, `latency_p50_s` and `latency_p95_s` per stage ([LLM component](#llm-component)) | Lab 3 |

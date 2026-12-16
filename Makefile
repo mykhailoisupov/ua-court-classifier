@@ -70,7 +70,7 @@ train:
 
 # Reproduce a registered version from its lineage tags: make reproduce [VERSION=1]
 reproduce:
-	uv run python -m courtcls.training.training.reproduce $(if $(VERSION),--version $(VERSION))
+	uv run python -m courtcls.training.reproduce $(if $(VERSION),--version $(VERSION))
 
 # LLM component. The index commands need the rag dependency group (sentence-transformers, CPU).
 RAG := uv run --group rag python -m

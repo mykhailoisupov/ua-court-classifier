@@ -20,8 +20,8 @@ from pathlib import Path
 
 from mlflow.tracking import MlflowClient
 
-from courtcls import pipeline
 from courtcls.config import CHAMPION, DVC_FILE, MODEL_NAME, TrainConfig
+from courtcls.data import pipeline
 
 
 def run(cmd: list[str], cwd: Path) -> None:
@@ -56,7 +56,10 @@ def main() -> None:
         if found != version:
             sys.exit(f"commit {commit} names data {found}, the version tag says {version}")
         out = tree / "reproduce-result.json"
-        run(["uv", "run", "python", "-m", "courtcls.train", "--source", "files",
+        # The training module as it is named in that commit (moved into courtcls.training later)
+        old_layout = not (tree / "src/courtcls/training/train.py").exists()
+        module = "courtcls.train" if old_layout else "courtcls.training.train"
+        run(["uv", "run", "python", "-m", module, "--source", "files",
              "--reproduces", str(mv.version), "--out", str(out)], tree)
         result = json.loads(out.read_text())
     finally:

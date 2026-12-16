@@ -62,7 +62,7 @@ One month at a time: `make ingest MONTH=2021-06`, then `make counts MONTH=2021-0
 
 **Source.** The register's open data on data.gov.ua, published by the State Judicial Administration: yearly archives with one row per court document (`documents.csv`). The analysis run of 2026-10-18 used the snapshots of 2026-09-26; their URLs and sha256 are in `data/raw/edrsr_<year>.json`. Ruling texts are RTF files (cp1251) on `od.reyestr.court.gov.ua`, one per `doc_url`.
 
-**Sample.** The full register is ~1 GB per year, so the versioned dataset is a sample (`src/courtcls/sample.py`):
+**Sample.** The full register is ~1 GB per year, so the versioned dataset is a sample (`src/courtcls/data/sample.py`):
 
 - unit: the first published document of a case, which is a ruling (ухвала) in 99.9% of cases;
 - population: first-instance administrative rulings (`judgment_code` 5) not removed from the register (`status` 1);
@@ -93,7 +93,7 @@ After cleaning: **6,984 cases** (497–500 per month), 260 courts, masked claim 
 
 ## Pipeline
 
-`dags/ingest_monthly.py` runs one month per DAG run. The task code is in `src/courtcls/pipeline.py`, the same functions `make reproduce` runs outside Airflow.
+`dags/ingest_monthly.py` runs one month per DAG run. The task code is in `src/courtcls/data/pipeline.py`, the same functions `make reproduce` runs outside Airflow.
 
 | Task | Does | Fails when |
 |---|---|---|
@@ -112,7 +112,7 @@ A run for a given month is started with `airflow backfill create` for that one l
 
 ### Idempotency
 
-Each load deletes the batch's rows and inserts them again in one transaction (`DELETE … WHERE batch_month = :m`, then `INSERT`; `src/courtcls/warehouse.py`). The same interval run twice, June 2021 (`make counts MONTH=2021-06` after each run):
+Each load deletes the batch's rows and inserts them again in one transaction (`DELETE … WHERE batch_month = :m`, then `INSERT`; `src/courtcls/data/warehouse.py`). The same interval run twice, June 2021 (`make counts MONTH=2021-06` after each run):
 
 ```
 after run 1
@@ -141,7 +141,7 @@ Successful run: ![all tasks green](docs/img/airflow-run-success.png)
 
 ## Feature table
 
-`features.case_features`: one row per case and `feature_version`. Every feature comes from the registration request itself, so serving needs no lookup and computes them with the same `src/courtcls/text.py` code.
+`features.case_features`: one row per case and `feature_version`. Every feature comes from the registration request itself, so serving needs no lookup and computes them with the same `src/courtcls/data/text.py` code.
 
 | Column | Training-time source | Serving-time source |
 |---|---|---|
@@ -156,7 +156,7 @@ Successful run: ![all tasks green](docs/img/airflow-run-success.png)
 
 **Task.** Single-label classification of the claim into 21 classes: the 20 most frequent categories of the training period plus "other". The 20 cover 81.7% of training cases; "other" is 18.3% of train, 13.3% of validation, 9.7% of test. The largest class, 40149 (claims of persons discharged from public service), is 16.7% of training cases; the smallest of the 20 has 37. The output is a probability per class; the top 3 are shown to the clerk.
 
-**Split by time** (`split()` in `src/courtcls/train.py`, dates in `SplitConfig`, `src/courtcls/config.py`), on `event_date`, keeping only cases published (`available_date`) before the set's end:
+**Split by time** (`split()` in `src/courtcls/training/train.py`, dates in `SplitConfig`, `src/courtcls/config.py`), on `event_date`, keeping only cases published (`available_date`) before the set's end:
 
 | Set | Event dates | Cases |
 |---|---|---|
@@ -169,7 +169,7 @@ The exclusion is the leakage rule: a model trained as of October 2021 could not 
 
 **Rule baseline.** Party type from keywords in the claim's opening: the defendant ("до <defendant> про …"), or, if no agency is named there, the agency in the first 300 characters (e.g. the tax service suing a company). Types: pension fund 37%, other 21%, social protection 13%, tax 8%, military 8%, local council, police, enforcement, customs, migration. Prediction: the three most frequent categories of that type in the training set.
 
-**Model.** One scikit-learn pipeline (`model_pipeline()` in `src/courtcls/model.py`), saved whole, so serving applies exactly the training transformations. Every setting below lives in [`src/courtcls/config.py`](src/courtcls/config.py) (`TfidfConfig`, `LogRegConfig`):
+**Model.** One scikit-learn pipeline (`model_pipeline()` in `src/courtcls/training/model.py`), saved whole, so serving applies exactly the training transformations. Every setting below lives in [`src/courtcls/config.py`](src/courtcls/config.py) (`TfidfConfig`, `LogRegConfig`):
 
 | Step | Setting |
 |---|---|
@@ -178,15 +178,15 @@ The exclusion is the leakage rule: a model trained as of October 2021 could not 
 | one-hot | `defendant_type`, `court_code`; unknown values ignored |
 | classifier | multinomial logistic regression, C = 5, balanced class weights, lbfgs, max_iter 3000, seed 20261103 |
 
-Training takes ~4 minutes on a laptop CPU and has no random steps besides the fixed seed. To try other settings, edit `TrainConfig` in `src/courtcls/config.py`; to try another model, edit `model_pipeline()` (or `rule_baseline()`) in `src/courtcls/model.py`. Commit, then `make train`: the run becomes the next registered version and takes the alias `champion`.
+Training takes ~4 minutes on a laptop CPU and has no random steps besides the fixed seed. To try other settings, edit `TrainConfig` in `src/courtcls/config.py`; to try another model, edit `model_pipeline()` (or `rule_baseline()`) in `src/courtcls/training/model.py`. Commit, then `make train`: the run becomes the next registered version and takes the alias `champion`.
 
 Where the code is:
 
 | File | Holds |
 |---|---|
 | `src/courtcls/config.py` | every name and parameter, as dataclasses: MLflow names, data paths, quality-gate thresholds, split dates, number of classes, seed, TF-IDF and logistic-regression settings, reproduce tolerance |
-| `src/courtcls/model.py` | what the models are: `rule_baseline()`, `model_pipeline()`, `top3()`, `scores()` |
-| `src/courtcls/train.py` | one run: load features → `split()` → fit → evaluate → log to MLflow → register |
+| `src/courtcls/training/model.py` | what the models are: `rule_baseline()`, `model_pipeline()`, `top3()`, `scores()` |
+| `src/courtcls/training/train.py` | one run: load features → `split()` → fit → evaluate → log to MLflow → register |
 
 **Metrics** on validation and test, for both the rule and the model: macro-F1 over the 21 classes (main metric: every category counts equally), top-1 accuracy, top-3 accuracy (whether the true category is among the three shown).
 
@@ -205,7 +205,7 @@ The model beats the rule on every metric. The rule's top-3 accuracy is fairly hi
 
 Ruling **103453739** from the February 2022 batch, followed through every step with its real values. It is a test-set case, so the model never saw it in training.
 
-**1. Sample** (`make sample`, `src/courtcls/sample.py`). The register row, as drawn from `documents.csv` of the 2022 archive:
+**1. Sample** (`make sample`, `src/courtcls/data/sample.py`). The register row, as drawn from `documents.csv` of the 2022 archive:
 
 | Field | Value |
 |---|---|
@@ -361,7 +361,7 @@ The index key is a hash of the settings and the data version. The table `rag.ind
 >
 > Reference: the court left the claim without motion and gave ten days to fix it: part of the demands was filed after the deadline, without a request to restore it.
 
-**Metrics** (`src/courtcls/rag_eval.py`, one MLflow run per evaluation):
+**Metrics** (`src/courtcls/llm/rag_eval.py`, one MLflow run per evaluation):
 
 | Metric | Meaning |
 |---|---|
@@ -405,11 +405,11 @@ Generating the evaluation set once cost $0.22. All Lab 3 API calls together, tes
 
 | File | Holds |
 |---|---|
-| `src/courtcls/llm.py` | the OpenAI-compatible client; tokens, cost and latency per call; prompt rendering and hashing |
-| `src/courtcls/llm_baseline.py` | the LLM baseline run |
-| `src/courtcls/rag.py` | corpus, chunking, embedding, the pgvector index (`make index`), retrieval |
-| `src/courtcls/rag_questions.py` | writes the evaluation set and drops questions that quote their ruling |
-| `src/courtcls/rag_eval.py` | one evaluation run: retrieve, answer, judge, metrics, MLflow |
+| `src/courtcls/llm/client.py` | the OpenAI-compatible client; tokens, cost and latency per call; prompt rendering and hashing |
+| `src/courtcls/llm/baseline.py` | the LLM baseline run |
+| `src/courtcls/llm/rag.py` | corpus, chunking, embedding, the pgvector index (`make index`), retrieval |
+| `src/courtcls/llm/rag_questions.py` | writes the evaluation set and drops questions that quote their ruling |
+| `src/courtcls/llm/rag_eval.py` | one evaluation run: retrieve, answer, judge, metrics, MLflow |
 
 ## Drift
 
@@ -483,17 +483,10 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 |---|---|
 | `docs/design.md` | the design document |
 | `analysis/` | the data analysis behind the design document (`make analysis`, see [`analysis/README.md`](analysis/README.md)) |
-| `src/courtcls/sample.py` | draws the sample and downloads the ruling texts |
-| `src/courtcls/text.py` | RTF parsing, claim section, masking, filing date, party type |
-| `src/courtcls/pipeline.py` | extract, validate, transform, quality_check, build_features |
-| `src/courtcls/warehouse.py` | table definitions, delete-then-insert loads |
 | `src/courtcls/config.py` | all names, paths and parameters |
-| `src/courtcls/model.py` | the rule baseline, the logistic-regression pipeline, metrics |
-| `src/courtcls/train.py` | one training run: split, fit, evaluate, MLflow logging and registration |
-| `src/courtcls/reproduce.py` | rebuilds a registered version from its tags |
-| `src/courtcls/broken.py` | the deliberately broken batch for the quality-gate test |
-| `src/courtcls/llm.py`, `llm_baseline.py` | the LLM client (tokens, cost, latency) and the LLM baseline run |
-| `src/courtcls/rag.py`, `rag_questions.py`, `rag_eval.py` | the retrieval index, the evaluation set, the evaluation run |
+| `src/courtcls/data/` | `sample.py` draws the sample and downloads the ruling texts; `text.py` RTF parsing, claim section, masking, filing date, party type; `pipeline.py` extract, validate, transform, quality_check, build_features; `warehouse.py` table definitions, delete-then-insert loads; `broken.py` the deliberately broken batch for the quality-gate test |
+| `src/courtcls/training/` | `model.py` the rule baseline, the logistic-regression pipeline, metrics; `train.py` one training run: split, fit, evaluate, MLflow logging and registration; `reproduce.py` rebuilds a registered version from its tags |
+| `src/courtcls/llm/` | `client.py` the OpenAI-compatible client (tokens, cost, latency); `baseline.py` the LLM baseline run; `rag.py` the retrieval index and search; `rag_questions.py` the evaluation set; `rag_eval.py` the evaluation run. Needs the `rag` dependency group except for `client.py` and `baseline.py` |
 | `prompts/` | every prompt, as a file whose hash each LLM run logs |
 | `data/eval/rag_questions.jsonl` | the retrieval evaluation set (the only data file in git) |
 | `dags/ingest_monthly.py` | the Airflow DAG |

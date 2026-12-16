@@ -1,11 +1,11 @@
 """One training run: load features -> split by time -> fit the rule and the model -> evaluate ->
 log to MLflow with the two lineage tags (data_version, git_commit) -> optionally register.
 
-    uv run python -m courtcls.train                     # features from the warehouse
-    uv run python -m courtcls.train --source files      # features rebuilt from data/raw/sample
+    uv run python -m courtcls.training.train                  # features from the warehouse
+    uv run python -m courtcls.training.train --source files   # rebuilt from data/raw/sample
 
-The models are defined in courtcls.model, their parameters in courtcls.config.
-`--source files` runs the pipeline functions in-process; `courtcls.reproduce` uses it in a
+The models are defined in courtcls.training.model, their parameters in courtcls.config.
+`--source files` runs the pipeline functions in-process; `courtcls.training.reproduce` uses it in a
 checkout of the registered commit.
 """
 
@@ -19,8 +19,9 @@ import mlflow
 import pandas as pd
 from mlflow.tracking import MlflowClient
 
-from courtcls import model, pipeline, warehouse
 from courtcls.config import CHAMPION, EXPERIMENT, MODEL_NAME, SAMPLE_DIR, TrainConfig
+from courtcls.data import pipeline, warehouse
+from courtcls.training import model
 
 
 def git_commit() -> tuple[str, bool]:

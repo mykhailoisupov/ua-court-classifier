@@ -46,7 +46,7 @@ data-push:
 
 # Rebuild the sample from data.gov.ua (needs `make analysis` first); then `dvc add` + data-push.
 sample:
-	uv run python -m courtcls.sample --per-month 500
+	uv run python -m courtcls.data.sample --per-month 500
 
 # Run ingest_monthly for one month: make ingest MONTH=2021-06 [SOURCE=data/broken]
 ingest:
@@ -61,16 +61,16 @@ counts:
 
 # Break one batch on purpose and run it: the quality gate must fail (README, "Quality gate").
 bad-batch:
-	uv run python -m courtcls.broken --month 2021-06
+	uv run python -m courtcls.data.broken --month 2021-06
 	-uv run python scripts/run_month.py 2021-06 --source data/broken
 
 # Train the rule baseline and the model on the feature table, register it with alias champion.
 train:
-	uv run python -m courtcls.train --register --out reports/train-result.json
+	uv run python -m courtcls.training.train --register --out reports/train-result.json
 
 # Reproduce a registered version from its lineage tags: make reproduce [VERSION=1]
 reproduce:
-	uv run python -m courtcls.reproduce $(if $(VERSION),--version $(VERSION))
+	uv run python -m courtcls.training.training.reproduce $(if $(VERSION),--version $(VERSION))
 
 # LLM component. The index commands need the rag dependency group (sentence-transformers, CPU).
 RAG := uv run --group rag python -m
@@ -80,16 +80,16 @@ RAG := uv run --group rag python -m
 index:
 	$(COMPOSE) exec -T postgres psql -q -U $(POSTGRES_USER) -d warehouse \
 		-c "CREATE EXTENSION IF NOT EXISTS vector"
-	$(RAG) courtcls.rag $(ARGS)
+	$(RAG) courtcls.llm.rag $(ARGS)
 
 # The model's task done by the LLM, zero-shot, logged next to the trained model: [ARGS="--limit 50"]
 llm-baseline:
-	uv run python -m courtcls.llm_baseline --out reports/llm-baseline.json $(ARGS)
+	uv run python -m courtcls.llm.baseline --out reports/llm-baseline.json $(ARGS)
 
 # Write the retrieval evaluation set (data/eval/rag_questions.jsonl); read it before committing.
 rag-questions:
-	$(RAG) courtcls.rag_questions
+	$(RAG) courtcls.llm.rag_questions
 
 # Retrieval and answer metrics on the evaluation set, one MLflow run: [ARGS="--chunk-size 400"]
 rag-eval:
-	$(RAG) courtcls.rag_eval $(ARGS)
+	$(RAG) courtcls.llm.rag_eval $(ARGS)

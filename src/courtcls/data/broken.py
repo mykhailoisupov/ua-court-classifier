@@ -11,7 +11,7 @@ import argparse
 import hashlib
 from pathlib import Path
 
-from courtcls import pipeline
+from courtcls.data import pipeline
 
 
 def main() -> None:

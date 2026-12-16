@@ -1,6 +1,7 @@
 """The steps of the monthly ETL as plain functions: extract, validate, transform, quality_check,
 build_features. The Airflow DAG (dags/ingest_monthly.py) calls them one per task and adds the
-database load; `courtcls.train --source files` calls them in-process for a reproduction run.
+database load; `courtcls.training.train --source files` calls them in-process for a reproduction
+run.
 
 A batch is one month of first-ruling dates (`batch_month`, e.g. "2021-06"), taken from the DAG
 run's data interval, never from the clock.
@@ -12,8 +13,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from courtcls import text
 from courtcls.config import DVC_FILE, FEATURE_VERSION, QUALITY
+from courtcls.data import text
 
 RAW_COLUMNS = {"doc_id", "cause_num", "court_code", "category_code", "adjudication_date",
                "date_publ", "doc_url", "rtf", "rtf_sha256"}

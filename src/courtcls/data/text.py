@@ -1,7 +1,8 @@
 """Text processing for first rulings: RTF -> plain text -> masked claim section -> party type.
 
-The same functions run in the Airflow `transform` task and in `courtcls.train --source files`, so
-the features of a reproduced run are computed by exactly the code that built the feature table.
+The same functions run in the Airflow `transform` task and in
+`courtcls.training.train --source files`, so the features of a reproduced run are computed by
+exactly the code that built the feature table.
 """
 
 import re

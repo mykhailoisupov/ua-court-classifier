@@ -1,11 +1,11 @@
 """LLM baseline: the model's task done by an LLM, zero-shot. For each case of the test set the LLM
 reads the claim and the list of the 21 classes and names its three most likely categories.
 
-    uv run python -m courtcls.llm_baseline [--limit 50]
+    uv run python -m courtcls.llm.baseline [--limit 50]
 
-Same split, same labels and same metric function as courtcls.train, logged to the same MLflow
-experiment under the same metric names (model_test_macro_f1, ...), so the two baselines sit side
-by side. Parameters in config.LLMBaselineConfig; the prompt is prompts/classify.txt.
+Same split, same labels and same metric function as courtcls.training.train, logged to the same
+MLflow experiment under the same metric names (model_test_macro_f1, ...), so the two baselines
+sit side by side. Parameters in config.LLMBaselineConfig; the prompt is prompts/classify.txt.
 """
 
 import argparse
@@ -16,10 +16,11 @@ from pathlib import Path
 import mlflow
 import pandas as pd
 
-from courtcls import model, warehouse
 from courtcls.config import EXPERIMENT, LLMBaselineConfig, TrainConfig
-from courtcls.llm import LLM, file_sha256, parse_json, render, usage_metrics
-from courtcls.train import add_labels, flatten, git_commit, split
+from courtcls.data import warehouse
+from courtcls.llm.client import LLM, file_sha256, parse_json, render, usage_metrics
+from courtcls.training import model
+from courtcls.training.train import add_labels, flatten, git_commit, split
 
 
 def load_categories(path: str) -> dict[str, str]:

@@ -1,6 +1,6 @@
 """Draw the training sample from the court register and write the raw layer.
 
-    uv run python -m courtcls.sample --per-month 500
+    uv run python -m courtcls.data.sample --per-month 500
 
 Reads data/interim/first_docs.parquet (one row per case, from analysis/case_stats.py), draws a
 fixed-seed random sample of first rulings per month of the ruling date, downloads their RTF texts

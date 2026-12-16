@@ -109,7 +109,7 @@ def judge_llm() -> LLMConfig:   # a stronger model than the answering one writes
 
 
 @dataclass
-class LLMBaselineConfig:    # llm_baseline: the LLM does the model's task, zero-shot
+class LLMBaselineConfig:    # llm.baseline: the LLM does the model's task, zero-shot
     llm: LLMConfig = field(default_factory=LLMConfig)
     prompt: str = "prompts/classify.txt"
     categories: str = "prompts/categories.tsv"  # code and full name of the 21 classes

@@ -18,8 +18,8 @@ import pendulum
 from airflow.sdk import Param, dag, get_current_context, task
 from airflow.timetables.interval import CronDataIntervalTimetable
 
-from courtcls import pipeline, warehouse
 from courtcls.config import FEATURE_VERSION, SAMPLE_DIR
+from courtcls.data import pipeline, warehouse
 
 PROJECT = Path(os.environ.get("PROJECT_DIR", "/opt/project"))
 STAGING = Path(os.environ.get("STAGING_DIR", "/opt/airflow/staging"))

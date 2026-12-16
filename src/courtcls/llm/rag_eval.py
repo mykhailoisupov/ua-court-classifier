@@ -1,6 +1,6 @@
 """Evaluate retrieval and answers on the evaluation set, logged as one MLflow run.
 
-    make rag-eval                           # = uv run --group rag python -m courtcls.rag_eval
+    make rag-eval                           # = uv run --group rag python -m courtcls.llm.rag_eval
     make rag-eval ARGS="--chunk-size 400"   # needs `make index ARGS="--chunk-size 400"` first
 
 For each question: embed it, retrieve the top-k chunks from pgvector, answer from them with
@@ -24,10 +24,10 @@ import mlflow
 import numpy as np
 import pandas as pd
 
-from courtcls import pipeline
 from courtcls.config import RAG_EXPERIMENT, RagConfig
-from courtcls.llm import LLM, file_sha256, parse_json, render, usage_metrics
-from courtcls.rag import (
+from courtcls.data import pipeline
+from courtcls.llm.client import LLM, file_sha256, parse_json, render, usage_metrics
+from courtcls.llm.rag import (
     Embedder,
     add_overrides,
     apply_overrides,
@@ -36,7 +36,7 @@ from courtcls.rag import (
     index_key,
     retrieve,
 )
-from courtcls.train import flatten, git_commit
+from courtcls.training.train import flatten, git_commit
 
 CITATION = re.compile(r"\[(\d{5,})\]")
 NOT_FOUND = "не знайдено"

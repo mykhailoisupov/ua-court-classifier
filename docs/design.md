@@ -97,7 +97,7 @@ Single-label multi-class **text classification**: given the claim text at regist
 
 **Serving time vs training time.** At serving time the system sees the real claim, the court and the defendant. At training time it sees the judge's restatement of the claim. Fields that exist only after registration are excluded: the judge (assigned by automated distribution *from* the category), the procedure type, and anything from later documents.
 
-**Sampling (Lab 2).** Versioned data above 200 MB must be sampled, and a few thousand rows per batch are enough. `make sample` (`courtcls.sample`) draws **500 first rulings per month of the ruling date**, January 2021 – February 2022: 14 batches, **7,000 rulings**. It samples uniformly at random (seed 20261103) among first-instance administrative rulings (`judgment_code` 5) not removed from the register (`status` 1) in the snapshots of 2026-10-18; 5% spares replace texts the file server no longer serves. The raw sample is 21 MB. Metadata for all 1.27M cases stays in `data/interim` for the figures of this document; the replay months (March 2022 onward) are sampled the same way in Lab 4.
+**Sampling (Lab 2).** Versioned data above 200 MB must be sampled, and a few thousand rows per batch are enough. `make sample` (`courtcls.data.sample`) draws **500 first rulings per month of the ruling date**, January 2021 – February 2022: 14 batches, **7,000 rulings**. It samples uniformly at random (seed 20261103) among first-instance administrative rulings (`judgment_code` 5) not removed from the register (`status` 1) in the snapshots of 2026-10-18; 5% spares replace texts the file server no longer serves. The raw sample is 21 MB. Metadata for all 1.27M cases stays in `data/interim` for the figures of this document; the replay months (March 2022 onward) are sampled the same way in Lab 4.
 
 **Batch grain and data version (Lab 2).** One batch is one calendar month of first-ruling dates (`batch_month`), stored as `data/raw/sample/month=YYYY-MM.parquet`: the register's metadata columns, the RTF bytes as published and their sha256. The directory is tracked by DVC with a remote on MinIO; its hash, `10f33f94dde1a55299d4382cc4e420ce.dir` in `data/raw/sample.dvc`, is the **data version identifier**. It is written to every clean row, every feature row and every MLflow run as `data_version`. Label delay in the replay: the label is in the ruling's metadata, available at `date_publ` (p50 3 days after the ruling).
 
@@ -128,7 +128,7 @@ Single-label multi-class **text classification**: given the claim text at regist
 
 | Feature | Training-time source | Serving-time source |
 |---|---|---|
-| `claim_text` | Claim section of the first ruling, with judge names, the category code (present in the text of **13.4%** of rulings) and the case number masked by `courtcls.text` | The request itself: the claim text, through the same `courtcls.text` functions |
+| `claim_text` | Claim section of the first ruling, with judge names, the category code (present in the text of **13.4%** of rulings) and the case number masked by `courtcls.data.text` | The request itself: the claim text, through the same `courtcls.data.text` functions |
 | `defendant_type` | The party-type rule over the claim's opening | The request itself: the same rule over its claim text |
 | `court_code` | `court_code` in the register's metadata | The request itself: the receiving court |
 | `text_len` | Length of the masked claim section | The request itself |
@@ -143,7 +143,7 @@ Every feature comes from the request itself, so serving needs no lookup. The fea
 
 **Offline metric.** Macro-F1 over 21 classes (optimizing), top-3 accuracy and per-class recall (satisficing).
 
-**Lab 2 implementation.** `courtcls.train` applies the split to `event_date` and `available_date` in the feature table (row counts per set are logged as MLflow parameters). Sets: train 3,765 cases, validation 1,205, test 784; 1,230 cases (17.6%) fall in no set because they were published after their set's end (2021 publication lag p90: 315 days). The 21 classes are the 20 most frequent categories of the training period plus "other" (the 20 cover 81.7% of training cases). Parameters are in `src/courtcls/config.py`. The rule and the model are scored on the same validation and test sets; results are in §7.2. The first registered version takes the alias `champion` directly; the challenger gates below apply from Lab 4, when a second model exists.
+**Lab 2 implementation.** `courtcls.training.train` applies the split to `event_date` and `available_date` in the feature table (row counts per set are logged as MLflow parameters). Sets: train 3,765 cases, validation 1,205, test 784; 1,230 cases (17.6%) fall in no set because they were published after their set's end (2021 publication lag p90: 315 days). The 21 classes are the 20 most frequent categories of the training period plus "other" (the 20 cover 81.7% of training cases). Parameters are in `src/courtcls/config.py`. The rule and the model are scored on the same validation and test sets; results are in §7.2. The first registered version takes the alias `champion` directly; the challenger gates below apply from Lab 4, when a second model exists.
 
 **Lab 3 evaluation.** The LLM baseline uses the split, the labels and the metric function (`model.scores`) of the trained model, and logs to the same MLflow experiment under the same metric names. Retrieval is evaluated on **40 questions** (`data/eval/rag_questions.jsonl`), each written by `gpt-6.1-terra` from one corpus ruling, which is its relevant document, with a reference answer, and read by hand. Code drops any question that shares five consecutive words with its ruling (11 of 51), so retrieval cannot succeed by string overlap. Metrics: hit rate at 1, 3 and 5 and MRR, computed in code; an answer score by an LLM judge (`gpt-6.1-terra`, a stronger model than the answering one, prompt hashed); a grounded answer score that credits an answer only when it cites the right ruling; and the rate of citations to rulings that were never retrieved. One parameter, the chunk size, takes four values (400, 800, 1,600, 3,200 characters) with everything else fixed (§7.2). Every evaluation is one MLflow run in `ua-court-rag` with all settings, prompt hashes, the index key, tokens, cost and p50/p95 latency.
 
@@ -189,7 +189,7 @@ flowchart LR
 
 - **Version point** — the monthly batch files are tracked by DVC (remote on MinIO) before anything reads them. `validate` checks each batch file against the DVC manifest, and every row and run carries the DVC hash as `data_version`, so every model names the exact data it was trained on.
 - **Quality gate** — the `quality_check` task, after `load` into `clean.cases` and before `build_features`: at least 100 rows, empty claim text ≤ 2%, no category code left in the text (leakage), every row inside the batch month (catches a stale or wrong source file), category codes present. Schema, duplicates and file hashes are checked earlier by `validate`. A failed gate stops the run before the feature table changes.
-- **Where training and serving diverge** — at the feature table: training reads `features.case_features` in PostgreSQL (offline); `category-api` computes the same features from the request with the same `courtcls.text` code (online, Lab 4). No online store is needed, because every feature comes from the request (§5.3).
+- **Where training and serving diverge** — at the feature table: training reads `features.case_features` in PostgreSQL (offline); `category-api` computes the same features from the request with the same `courtcls.data.text` code (online, Lab 4). No online store is needed, because every feature comes from the request (§5.3).
 
 ```mermaid
 flowchart TB
@@ -203,10 +203,10 @@ flowchart TB
     QG(("quality<br/>gate<br/>quality_check"))
     subgraph L3["3 · Feature table: PostgreSQL"]
         OFF["offline<br/>features.case_features<br/>feature_version v1"]
-        ON["online: not needed<br/>features from the request<br/>same courtcls.text code"]
+        ON["online: not needed<br/>features from the request<br/>same courtcls.data.text code"]
     end
     subgraph L4["4 · Training pipeline"]
-        TR["make train · courtcls.train<br/>time split · rule baseline + TF-IDF / LR<br/>logs data_version + git_commit"]
+        TR["make train · courtcls.training.train<br/>time split · rule baseline + TF-IDF / LR<br/>logs data_version + git_commit"]
     end
     subgraph L5["5 · Registry and deploy"]
         REG["MLflow registry<br/>version tags data_version, git_commit<br/>alias champion · make reproduce"]
@@ -392,7 +392,7 @@ At the usage assumed above (3.6k answers a month), the answers cost about $2 a m
 |---|---|---|
 | State Judicial Administration (ДСА) via data.gov.ua | Upstream data owner | Yearly archives, tab-separated UTF-8, schema in `readme_<year>.pdf`, monthly refresh, **no SLA**. The snapshot used is pinned by its sha256 (`data/raw/edrsr_<year>.json`); `validate` checks the batch schema and fails the run on any change (§6.9). |
 | ЄДРСР file server (od.reyestr.court.gov.ua) | Upstream of the ruling texts | One RTF (cp1251) per `doc_url`; downloaded at most 4 at a time with 0.3 s pauses and cached; a text the server no longer serves is replaced by a spare from the same month's draw. |
-| `ingest_monthly` → training (internal) | Producer and consumer of the feature table | `features.case_features`: one row per case and `feature_version`, columns fixed in `courtcls.warehouse`. Training reads one `feature_version` and refuses rows that mix `data_version`s. A new feature or a change in its code means a new `feature_version`. |
+| `ingest_monthly` → training (internal) | Producer and consumer of the feature table | `features.case_features`: one row per case and `feature_version`, columns fixed in `courtcls.data.warehouse`. Training reads one `feature_version` and refuses rows that mix `data_version`s. A new feature or a change in its code means a new `feature_version`. |
 | Court case-management system | Downstream consumer (hypothetical) | `POST /v1/suggest` `{claim_text, court_code, defendant}` → `{top3: [{category_code, name, probability}], model_version, fallback}`; p95 ≤ 300 ms; advisory only. The clerk's final choice comes back through `POST /v1/feedback`. |
 | OpenAI API | Upstream LLM provider (Lab 3) | `POST /v1/chat/completions` (OpenAI-compatible: a vLLM server or another provider is a change of `base_url` and `model` in `LLMConfig`); key in `.env`; no SLA for this project. The model can change behind its name: rerunning `make llm-baseline` and comparing its metric with the logged run detects it. |
 

@@ -1,7 +1,7 @@
 """Write the retrieval evaluation set: one question per ruling of the corpus, with the ruling's id
 as the relevant document and a reference answer (what the court decided).
 
-    uv run --group rag python -m courtcls.rag_questions     # writes data/eval/rag_questions.jsonl
+    make rag-questions      # writes data/eval/rag_questions.jsonl
 
 The questions are written by an LLM (config.RagConfig.generator, a stronger model than the one
 that answers) from prompts/rag_question.txt, and must be read by a person before use. A question
@@ -14,8 +14,8 @@ import re
 from pathlib import Path
 
 from courtcls.config import RagConfig
-from courtcls.llm import LLM, file_sha256, parse_json, render, usage_metrics
-from courtcls.rag import corpus
+from courtcls.llm.client import LLM, file_sha256, parse_json, render, usage_metrics
+from courtcls.llm.rag import corpus
 
 COPY_WORDS = 5
 

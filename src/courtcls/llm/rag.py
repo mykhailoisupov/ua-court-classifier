@@ -1,7 +1,7 @@
 """Retrieval over past rulings. Ingestion: corpus -> chunks -> embeddings -> pgvector index.
 Query path: question -> embedding -> the top-k nearest chunks.
 
-    make index                              # = uv run --group rag python -m courtcls.rag
+    make index                              # = uv run --group rag python -m courtcls.llm.rag
     make index ARGS="--chunk-size 400"      # one setting changed, for the sweep
 
 The corpus is the full text of training-period rulings (masked like the features), sampled with
@@ -21,9 +21,9 @@ import pandas as pd
 from pgvector.psycopg2 import register_vector
 from psycopg2.extras import execute_values
 
-from courtcls import pipeline, text, warehouse
 from courtcls.config import SAMPLE_DIR, RetrievalConfig, TrainConfig
-from courtcls.train import split
+from courtcls.data import pipeline, text, warehouse
+from courtcls.training.train import split
 
 DDL = """
 CREATE SCHEMA IF NOT EXISTS rag;

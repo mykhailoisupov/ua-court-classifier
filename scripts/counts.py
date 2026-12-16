@@ -4,7 +4,7 @@ import sys
 
 from sqlalchemy import text
 
-from courtcls import warehouse
+from courtcls.data import warehouse
 
 month = sys.argv[1]
 with warehouse.engine().connect() as con:

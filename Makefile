@@ -1,7 +1,7 @@
-.PHONY: setup lint analysis up down data data-push sample ingest ingest-all counts bad-batch \
+.PHONY: setup lint test analysis up down data data-push sample ingest ingest-all counts bad-batch \
 	train reproduce index llm-baseline rag-questions rag-eval \
 	k8s-up k8s-build k8s-forward k8s-status k8s-dashboard k8s-stop k8s-delete k8s-missing-model promote replay \
-	drift-now drift-threshold telegram-chat-id
+	drift-now drift-threshold telegram-chat-id agent agent-eval agent-compare
 
 # Credentials and client settings (copied from .env.example by `make up`).
 -include .env
@@ -19,6 +19,11 @@ setup:
 # Run the linter; CI and the pre-commit hook run exactly this.
 lint:
 	uv run ruff check .
+
+# Unit tests: offline, no data files and no services (the serve group brings FastAPI; the tests
+# of the retrieval code are skipped unless the rag group is installed).
+test:
+	uv run --group serve pytest -q
 
 # Reproduce the data figures in docs/design.md (~1 GB download, see analysis/README.md).
 analysis:
@@ -155,3 +160,17 @@ telegram-chat-id:
 # How the drift metric behaves on held-out windows, with and without the shift (README, "Drift").
 drift-threshold:
 	uv run --group monitor python scripts/drift_threshold.py
+
+# The agent (needs the cluster up and OPENAI_API_KEY): one run, printed with its trace file.
+#   make agent TASK="Знайди попередні рішення про перерахунок пенсії" [ARGS="--fault predict"]
+agent:
+	scripts/k8s/agent.sh courtcls.agent "$(TASK)" $(ARGS)
+
+# One evaluation pass over data/eval/agent_tasks.jsonl (14 tasks, ~$0.006), logged to the
+# cluster's MLflow (experiment ua-court-agent): [ARGS="--temperature 1.0"]
+agent-eval:
+	scripts/k8s/agent.sh courtcls.agent.evaluate $(ARGS)
+
+# The latest evaluation passes side by side (no API calls): [ARGS="<pass id> <pass id>"]
+agent-compare:
+	uv run python -m courtcls.agent.evaluate --compare $(ARGS)

@@ -7,7 +7,7 @@ K="kubectl --context $PROFILE -n $NS"
 TAG=$(git rev-parse --short=12 HEAD)
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then TAG="$TAG-dirty"; fi
 # Host ports of `make k8s-forward` (chosen not to collide with the Docker Compose stack)
-PORT_API=8000 PORT_RAG=8001 PORT_MLFLOW=5050 PORT_GRAFANA=3000 PORT_PROMETHEUS=9090
+PORT_API=8000 PORT_RAG=8001 PORT_AGENT=8002 PORT_MLFLOW=5050 PORT_GRAFANA=3000 PORT_PROMETHEUS=9090
 PORT_ALERTMANAGER=9093 PORT_PUSHGATEWAY=9091 PORT_POSTGRES=5434
 # Port-forward in the background until the script exits. kubectl port-forward drops now and then
 # ("lost connection to pod" on a broken pipe), so each forward is a loop that starts it again

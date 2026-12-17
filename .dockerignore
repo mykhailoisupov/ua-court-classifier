@@ -1,5 +1,6 @@
 # Images get only what they run: the locked environment, the code, the prompts and the data
-# version pointer (rag-api derives its index key from it). No data, secrets or caches.
+# version pointer (rag-api derives its index key from it), and the agent's task set (examples
+# in the console). No data, secrets or caches.
 *
 !pyproject.toml
 !uv.lock
@@ -7,4 +8,5 @@
 !src/
 !prompts/
 !data/raw/sample.dvc
+!data/eval/agent_tasks.jsonl
 **/__pycache__

@@ -17,6 +17,9 @@ data:
   MONITOR_DIR: /data
   PUSHGATEWAY_URL: pushgateway:9091
   MLFLOW_DISABLE_AGENT_HINT: "1"
+  CATEGORY_API_URL: http://category-api:8000
+  RAG_API_URL: http://rag-api:8001
+  AGENT_TRACE_DIR: /data/traces
 ---
 # Request log, labels, drift state and reports: written by category-api, read by the jobs.
 apiVersion: v1

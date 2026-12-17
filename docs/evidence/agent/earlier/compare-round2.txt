@@ -1,0 +1,18 @@
+task          20261217T232221-t0          20261217T232319-t0          20261217T232425-t1
+t01            pass 2st $0.00042           pass 2st $0.00035           pass 2st $0.00032
+t02            pass 2st $0.00029           pass 2st $0.00036           pass 2st $0.00021
+t03            pass 2st $0.00038           pass 2st $0.00038           pass 2st $0.00038
+t04            pass 2st $0.00054           pass 2st $0.00054           pass 2st $0.00053
+t05            pass 2st $0.00056           pass 3st $0.00080           pass 2st $0.00057
+t06            pass 2st $0.00055           pass 2st $0.00056           pass 2st $0.00056
+t07            pass 3st $0.00057           pass 3st $0.00054           pass 3st $0.00060
+t08            pass 3st $0.00075           pass 3st $0.00074           pass 3st $0.00082
+t09            pass 2st $0.00045           pass 2st $0.00033           pass 2st $0.00020
+t10            pass 1st $0.00012           pass 1st $0.00012           pass 1st $0.00012
+t11            pass 1st $0.00013           pass 1st $0.00013           pass 1st $0.00013
+t12            pass 1st $0.00018           pass 1st $0.00008           pass 1st $0.00008
+t13            pass 2st $0.00056           pass 2st $0.00051           pass 2st $0.00051
+t14            pass 6st $0.00045           pass 6st $0.00040           pass 6st $0.00040
+20261217T232221-t0: pass 14/14 (100%), mean steps 2.21, mean cost $0.00042
+20261217T232319-t0: pass 14/14 (100%), mean steps 2.29, mean cost $0.00042
+20261217T232425-t1: pass 14/14 (100%), mean steps 2.21, mean cost $0.00039

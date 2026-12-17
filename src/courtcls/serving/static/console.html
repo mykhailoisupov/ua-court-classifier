@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ua-court-classifier · clerk console</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #fff; --ink: #1c2330; --muted: #5d6675; --line: #e2e5ea;
+    --brand: #1f3a68; --brand-2: #2d5aa0; --accent: #e8eef8;
+    --ok: #1a7f4b; --ok-bg: #e3f4eb; --warn: #9a6200; --warn-bg: #fdf1dc;
+    --bad: #b42318; --bad-bg: #fde8e7; --grey: #555d6b; --grey-bg: #eceef1;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         color: var(--ink); background: var(--bg); }
+  header { background: var(--brand); color: #fff; padding: 14px 28px; display: flex;
+           align-items: center; gap: 24px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  header h1 span { opacity: .7; font-weight: 400; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.12);
+          display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa3b2; }
+  .dot.up { background: #4cd38a; } .dot.down { background: #ff6b5e; }
+  nav { background: #fff; border-bottom: 1px solid var(--line); padding: 0 28px; display: flex; gap: 4px; }
+  nav button { border: 0; background: none; padding: 12px 16px; font: inherit; color: var(--muted);
+               cursor: pointer; border-bottom: 2px solid transparent; }
+  nav button.active { color: var(--brand); border-bottom-color: var(--brand-2); font-weight: 600; }
+  main { max-width: 1240px; margin: 0 auto; padding: 22px 28px 60px; }
+  .tab { display: none; } .tab.active { display: block; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; }
+  .hint { color: var(--muted); font-size: 12.5px; margin: 0 0 12px; }
+  label { font-size: 12px; color: var(--muted); display: block; margin: 10px 0 4px; }
+  textarea, input[type=text], select { width: 100%; font: inherit; padding: 9px 11px;
+           border: 1px solid #cfd4dc; border-radius: 7px; background: #fff; color: var(--ink); }
+  textarea { min-height: 190px; resize: vertical; }
+  textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); border-color: var(--brand-2); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .btn { background: var(--brand-2); color: #fff; border: 0; border-radius: 7px; padding: 9px 16px;
+         font: inherit; font-weight: 600; cursor: pointer; }
+  .btn:hover { background: var(--brand); } .btn:disabled { opacity: .55; cursor: wait; }
+  .btn.ghost { background: #fff; color: var(--brand-2); border: 1px solid #c4cfe2; font-weight: 500; }
+  .btn.small { padding: 4px 10px; font-size: 12px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .chip { font-size: 12px; border: 1px solid #c4cfe2; background: var(--accent); color: var(--brand);
+          border-radius: 999px; padding: 3px 10px; cursor: pointer; }
+  .chip:hover { background: #d9e3f4; }
+  .empty { color: var(--muted); text-align: center; padding: 40px 10px; font-size: 13px; }
+  .sugg { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+  .sugg .top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+  .code { font-family: var(--mono); font-weight: 600; color: var(--brand); }
+  .bar { height: 8px; border-radius: 4px; background: var(--grey-bg); overflow: hidden; margin: 7px 0 2px; }
+  .bar > div { height: 100%; background: linear-gradient(90deg, var(--brand-2), #5b8bd6); }
+  .pct { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 10px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .meta b { color: var(--ink); font-weight: 600; }
+  .badge { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; display: inline-block;
+           text-transform: uppercase; letter-spacing: .3px; }
+  .b-answered, .b-ok { background: var(--ok-bg); color: var(--ok); }
+  .b-refused, .b-duplicate { background: var(--warn-bg); color: var(--warn); }
+  .b-cannot_answer { background: var(--grey-bg); color: var(--grey); }
+  .b-stopped, .b-error, .b-budget_exhausted, .b-llm_error { background: var(--bad-bg); color: var(--bad); }
+  .answer { white-space: pre-wrap; background: #fafbfc; border: 1px solid var(--line); border-radius: 8px;
+            padding: 12px 14px; margin-top: 10px; }
+  .doc { font-family: var(--mono); font-size: 12px; background: var(--accent); color: var(--brand);
+         border-radius: 5px; padding: 1px 6px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+  .stat { background: #fafbfc; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+  .stat .v { font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .timeline { margin-top: 16px; border-left: 2px solid var(--line); padding-left: 16px; }
+  .step { position: relative; margin-bottom: 14px; }
+  .step::before { content: attr(data-n); position: absolute; left: -29px; top: 0; width: 24px; height: 24px;
+                  border-radius: 50%; background: var(--brand); color: #fff; font-size: 12px; font-weight: 600;
+                  display: flex; align-items: center; justify-content: center; }
+  .step .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tool { font-family: var(--mono); font-weight: 600; }
+  .small { font-size: 12px; color: var(--muted); }
+  details { margin-top: 6px; }
+  summary { cursor: pointer; font-size: 12px; color: var(--brand-2); }
+  pre { font-family: var(--mono); font-size: 11.5px; background: #0f1724; color: #dbe4f0; border-radius: 7px;
+        padding: 10px 12px; overflow: auto; max-height: 320px; margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; border-bottom: 1px solid var(--line); padding: 8px; }
+  td { border-bottom: 1px solid var(--line); padding: 8px; vertical-align: top; }
+  tr.clickable { cursor: pointer; } tr.clickable:hover td { background: #f6f8fb; }
+  .ellipsis { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toggle { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--muted); }
+  .err { color: var(--bad); background: var(--bad-bg); border-radius: 7px; padding: 9px 12px; margin-top: 10px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #ffffff66; border-top-color: #fff;
+             border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .confirmed { color: var(--ok); font-size: 12px; font-weight: 600; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; padding: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ua-court-classifier <span>· clerk console</span></h1>
+  <div class="pills" id="pills"><div class="pill"><span class="dot"></span>checking services…</div></div>
+</header>
+<nav>
+  <button data-tab="suggest" class="active">Suggest a category</button>
+  <button data-tab="ask">Ask earlier rulings</button>
+  <button data-tab="agent">Agent</button>
+  <button data-tab="traces">Traces</button>
+</nav>
+<main>
+  <!-- Suggest -->
+  <section class="tab active" id="tab-suggest">
+    <div class="grid">
+      <div class="card">
+        <h2>New claim</h2>
+        <p class="hint">category-api scores the claim with the registered model (alias <i>champion</i>). The suggestion is advisory: you confirm the category.</p>
+        <label for="claim">Claim text (the part after “встановив”)</label>
+        <textarea id="claim" placeholder="До суду надійшов позов ОСОБА_1 до …"></textarea>
+        <label for="court">Court code</label>
+        <input type="text" id="court" value="0000" style="max-width:160px">
+        <div class="chips" id="claim-examples"></div>
+        <div class="row"><button class="btn" id="btn-suggest">Suggest</button></div>
+      </div>
+      <div class="card">
+        <h2>Top-3 categories</h2>
+        <p class="hint">Confirm one to send the final category back (<code>/v1/feedback</code>): it becomes the label for monitoring and retraining.</p>
+        <div id="suggest-out"><div class="empty">Paste a claim and press Suggest.</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Ask -->
+  <section class="tab" id="tab-ask">
+    <div class="grid">
+      <div class="card">
+        <h2>Question about earlier rulings</h2>
+        <p class="hint">rag-api retrieves the 5 nearest chunks of 400 rulings (pgvector) and the LLM answers only from them, citing each ruling by its id.</p>
+        <label for="question">Question (Ukrainian works best)</label>
+        <textarea id="question" style="min-height:110px" placeholder="Чи можна оскаржити відмову пенсійного фонду у перерахунку пенсії?"></textarea>
+        <div class="chips" id="ask-examples"></div>
+        <div class="row"><button class="btn" id="btn-ask">Ask</button></div>
+      </div>
+      <div class="card">
+        <h2>Answer</h2>
+        <div id="ask-out"><div class="empty">The answer, its sources and its cost appear here.</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Agent -->
+  <section class="tab" id="tab-agent">
+    <div class="card">
+      <h2>Agent</h2>
+      <p class="hint">A bounded loop: the LLM calls one tool per step (<span class="tool">predict</span>, <span class="tool">retrieve</span>, <span class="tool">finish</span>) within a step budget; anything else is refused. Every step is traced with tokens and cost.</p>
+      <label for="task">Task</label>
+      <textarea id="task" style="min-height:120px" placeholder="Суд 2670. Запропонуй категорію для позову і знайди схожі попередні рішення: …"></textarea>
+      <div class="chips" id="task-examples"></div>
+      <div class="row">
+        <button class="btn" id="btn-agent">Run agent</button>
+        <label class="toggle"><input type="checkbox" id="fault"> drill: predict is down (transient 503)</label>
+        <label class="toggle"><input type="checkbox" id="drop"> drill: model ignores its policy</label>
+      </div>
+    </div>
+    <div id="agent-out" style="margin-top:18px"></div>
+  </section>
+
+  <!-- Traces -->
+  <section class="tab" id="tab-traces">
+    <div class="card">
+      <div class="row" style="margin-top:0;justify-content:space-between">
+        <div><h2>Agent runs</h2><p class="hint" style="margin:0">Every run leaves a JSON-lines trace on the monitoring volume. Click a run to replay it.</p></div>
+        <button class="btn ghost small" id="btn-refresh">Refresh</button>
+      </div>
+      <div id="traces-out" style="margin-top:12px"></div>
+    </div>
+    <div id="trace-view" style="margin-top:18px"></div>
+  </section>
+</main>
+<footer id="footer">ua-court-classifier · suggestions are advisory; categories, promotions and messages to parties stay with people</footer>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const usd = (x) => x == null ? "–" : "$" + Number(x).toFixed(5);
+const pct = (x) => x == null ? "rule" : (100 * x).toFixed(1) + "%";
+
+async function api(method, url, body) {
+  const r = await fetch(url, {method, headers: {"Content-Type": "application/json"},
+                              body: body ? JSON.stringify(body) : undefined});
+  let data; try { data = await r.json(); } catch { data = {}; }
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail ?? data));
+  return data;
+}
+function busy(btn, on, label) {
+  btn.disabled = on;
+  if (on) { btn.dataset.label = btn.textContent; btn.innerHTML = '<span class="spinner"></span>' + label; }
+  else btn.textContent = btn.dataset.label;
+}
+
+// Tabs
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
+  if (b.dataset.tab === "traces") loadTraces();
+});
+
+// Status pills
+async function status() {
+  try {
+    const s = await api("GET", "/api/status");
+    const c = s.category_api, r = s.rag_api, a = s.agent;
+    const pill = (up, text) => `<div class="pill"><span class="dot ${up ? "up" : "down"}"></span>${text}</div>`;
+    $("#pills").innerHTML =
+      pill(c.http === 200, c.http === 200 ? `category-api · model v${esc(c.model_version)} @${esc(c.alias)}` : "category-api · not ready") +
+      pill(r.http === 200, r.http === 200 ? `rag-api · ${esc(r.llm_model)}` : "rag-api · not ready") +
+      pill(a.status === "ready", `agent · budget ${a.max_steps} steps`) +
+      `<div class="pill">image ${esc((c.image_commit || a.image_commit || "").slice(0, 7))}</div>`;
+  } catch (e) { $("#pills").innerHTML = `<div class="pill"><span class="dot down"></span>agent-api unreachable</div>`; }
+}
+status(); setInterval(status, 15000);
+
+// Examples from the evaluation set
+const ASK_EXAMPLES = [
+  "Чи можна оскаржити відмову пенсійного фонду у перерахунку пенсії?",
+  "Що вирішував суд щодо стягнення податкового боргу з фізичної особи-підприємця?",
+  "Чи повертав суд позовну заяву через пропуск строку звернення?",
+];
+function claimOf(task) { const i = task.indexOf("\n\n"); return i >= 0 ? task.slice(i + 2) : ""; }
+function courtOf(task) { const m = task.match(/(?:Суд|суду|Court code)\s*(\d{4})/); return m ? m[1] : "0000"; }
+(async () => {
+  let ex = [];
+  try { ex = await api("GET", "/api/examples"); } catch {}
+  const claims = ex.filter(t => claimOf(t.task)).slice(0, 4);
+  $("#claim-examples").innerHTML = claims.map((t, i) => `<span class="chip" data-i="${i}">example ${i + 1}</span>`).join("");
+  $("#claim-examples").querySelectorAll(".chip").forEach(c => c.onclick = () => {
+    const t = claims[c.dataset.i]; $("#claim").value = claimOf(t.task); $("#court").value = courtOf(t.task);
+  });
+  $("#ask-examples").innerHTML = ASK_EXAMPLES.map((q, i) => `<span class="chip" data-i="${i}">${esc(q.slice(0, 42))}…</span>`).join("");
+  $("#ask-examples").querySelectorAll(".chip").forEach(c => c.onclick = () => { $("#question").value = ASK_EXAMPLES[c.dataset.i]; });
+  const pick = ["t07", "t04", "t09", "t10", "t12", "t14"];
+  const tasks = pick.map(id => ex.find(t => t.id === id)).filter(Boolean);
+  $("#task-examples").innerHTML = tasks.map((t, i) => `<span class="chip" data-i="${i}" title="${esc(t.note || "")}">${esc(t.kind)}${t.fault ? " (drill)" : ""}</span>`).join("");
+  $("#task-examples").querySelectorAll(".chip").forEach(c => c.onclick = () => {
+    const t = tasks[c.dataset.i]; $("#task").value = t.task; $("#fault").checked = t.fault === "predict"; $("#drop").checked = false;
+  });
+})();
+
+// Suggest
+$("#btn-suggest").onclick = async () => {
+  const btn = $("#btn-suggest"), out = $("#suggest-out");
+  const claim_text = $("#claim").value.trim();
+  if (!claim_text) { out.innerHTML = '<div class="err">Paste the claim text first.</div>'; return; }
+  busy(btn, true, "Scoring…");
+  const t0 = performance.now();
+  try {
+    const r = await api("POST", "/api/suggest", {claim_text, court_code: $("#court").value.trim() || "0000"});
+    const ms = Math.round(performance.now() - t0);
+    out.innerHTML = r.top3.map((s, i) => `
+      <div class="sugg">
+        <div class="top"><div><span class="code">${esc(s.category_code)}</span> ${i === 0 ? '<span class="badge b-ok">top-1</span>' : ""}</div>
+        <span class="pct">${pct(s.probability)}</span></div>
+        <div>${esc(s.name)}</div>
+        <div class="bar"><div style="width:${s.probability == null ? 0 : (100 * s.probability).toFixed(1)}%"></div></div>
+        <div class="row" style="margin-top:6px"><button class="btn ghost small" data-code="${esc(s.category_code)}">Confirm this category</button></div>
+      </div>`).join("") +
+      `<div class="meta"><span>request <b>${esc(r.request_id)}</b></span><span>model <b>v${esc(r.model_version)}</b></span>
+       <span>${r.fallback ? "<b>rule baseline (model failed)</b>" : "model answer"}</span><span>round trip <b>${ms} ms</b></span></div>`;
+    out.querySelectorAll("button[data-code]").forEach(b => b.onclick = async () => {
+      try {
+        await api("POST", "/api/feedback", {request_id: r.request_id, category_code: b.dataset.code});
+        b.outerHTML = `<span class="confirmed">✓ recorded as the final category</span>`;
+        out.querySelectorAll("button[data-code]").forEach(x => x.disabled = true);
+      } catch (e) { b.insertAdjacentHTML("afterend", `<div class="err">${esc(e.message)}</div>`); }
+    });
+  } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  busy(btn, false);
+};
+
+// Ask
+function linkDocs(text) { return esc(text).replace(/\[(\d{5,})\]|doc_id\s*(\d{5,})/g, (m, a, b) => `<span class="doc">${a || b}</span>`); }
+$("#btn-ask").onclick = async () => {
+  const btn = $("#btn-ask"), out = $("#ask-out"), question = $("#question").value.trim();
+  if (!question) { out.innerHTML = '<div class="err">Write a question first.</div>'; return; }
+  busy(btn, true, "Retrieving and answering…");
+  try {
+    const r = await api("POST", "/api/ask", {question});
+    out.innerHTML = `<div class="answer">${linkDocs(r.answer)}</div>
+      <label>Retrieved chunks (nearest first, cosine distance)</label>
+      <table><tr><th>ruling</th><th>chunk</th><th>distance</th><th>cited</th></tr>
+      ${r.retrieved.map(c => `<tr><td><span class="doc">${esc(c.doc_id)}</span></td><td>${c.chunk_no}</td><td>${c.distance.toFixed(4)}</td><td>${r.cited.includes(c.doc_id) ? "✓" : ""}</td></tr>`).join("")}</table>
+      <div class="stats">
+        <div class="stat"><div class="k">latency</div><div class="v">${r.latency_s.toFixed(2)} s</div></div>
+        <div class="stat"><div class="k">tokens in</div><div class="v">${r.tokens_in}</div></div>
+        <div class="stat"><div class="k">tokens out</div><div class="v">${r.tokens_out}</div></div>
+        <div class="stat"><div class="k">cost</div><div class="v">${usd(r.cost_usd)}</div></div>
+      </div><div class="meta"><span>LLM <b>${esc(r.llm_model)}</b></span></div>`;
+  } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  busy(btn, false);
+};
+
+// Agent: result card + step timeline, shared with the trace viewer
+function renderRun(events, title) {
+  const start = events.find(e => e.event === "run_start") || {};
+  const end = events.find(e => e.event === "run_end");
+  const steps = {};
+  events.forEach(e => { if (e.step) (steps[e.step] ??= {})[e.event] = e; });
+  const status = end ? (end.stop_reason === "budget_exhausted" ? "budget_exhausted" : end.status) : "running";
+  let html = `<div class="card"><div class="row" style="margin-top:0;justify-content:space-between">
+      <h2>${esc(title)}</h2><span class="badge b-${esc(status)}">${esc(end ? end.stop_reason : "running")}</span></div>
+    <div class="small">run ${esc(start.run_id)} · ${new Date((start.ts || 0) * 1000).toLocaleString()} · model ${esc(start.model)} ·
+      temperature ${esc(start.temperature)} · allowlist ${esc((start.allowlist || []).join(", "))}
+      ${start.fault ? ` · <b>drill: ${esc(start.fault)} down</b>` : ""}${start.drop_policy ? " · <b>drill: policy removed from the prompt</b>" : ""}</div>
+    <div class="small" style="margin-top:6px"><b>Task:</b> ${esc((start.task || "").slice(0, 400))}${(start.task || "").length > 400 ? "…" : ""}</div>`;
+  if (end) {
+    html += `<div class="answer">${linkDocs(end.answer)}</div>
+      <div class="meta">${end.category_code ? `<span>category <span class="code">${esc(end.category_code)}</span></span>` : ""}
+        ${(end.cited_doc_ids || []).length ? `<span>cited ${end.cited_doc_ids.map(d => `<span class="doc">${esc(d)}</span>`).join(" ")}</span>` : ""}
+        ${(end.refused_tools || []).length ? `<span>refused <b>${esc(end.refused_tools.join(", "))}</b></span>` : ""}</div>
+      <div class="stats">
+        <div class="stat"><div class="k">steps / budget</div><div class="v">${end.steps} / ${start.max_steps}</div></div>
+        <div class="stat"><div class="k">tokens in / out</div><div class="v">${end.tokens_in} / ${end.tokens_out}</div></div>
+        <div class="stat"><div class="k">cost</div><div class="v">${usd(end.cost_usd)}</div></div>
+        <div class="stat"><div class="k">latency</div><div class="v">${Number(end.latency_s).toFixed(1)} s</div></div>
+      </div>`;
+  }
+  html += `<div class="timeline">`;
+  Object.keys(steps).sort((a, b) => a - b).forEach(n => {
+    const l = steps[n].llm_call || {}, t = steps[n].tool_call;
+    html += `<div class="step" data-n="${n}">
+      <div class="head"><span class="small">LLM · ${l.tokens_in ?? 0} in${l.tokens_cached ? ` (${l.tokens_cached} cached)` : ""} / ${l.tokens_out ?? 0} out · ${usd(l.cost_usd)} · ${l.latency_s ?? "–"} s</span>
+      ${l.error ? `<span class="badge b-error">llm error</span>` : ""}</div>`;
+    if (t) {
+      html += `<div class="head" style="margin-top:4px"><span class="tool">${esc(t.tool)}</span><span class="badge b-${esc(t.status)}">${esc(t.status)}</span>
+        <span class="small">${t.latency_s} s · ${usd(t.cost_usd)}</span></div>
+        ${t.status !== "ok" && t.output && t.output.error ? `<div class="small" style="color:var(--bad)">${esc(t.output.error)}</div>` : ""}
+        <details><summary>input</summary><pre>${esc(JSON.stringify(t.input, null, 2))}</pre></details>
+        ${t.tool !== "finish" ? `<details><summary>output</summary><pre>${esc(JSON.stringify(t.output, null, 2))}</pre></details>` : ""}`;
+    }
+    html += `</div>`;
+  });
+  html += `</div></div>`;
+  return html;
+}
+$("#btn-agent").onclick = async () => {
+  const btn = $("#btn-agent"), out = $("#agent-out"), task = $("#task").value.trim();
+  if (!task) { out.innerHTML = '<div class="err">Write a task first.</div>'; return; }
+  busy(btn, true, "Running…");
+  out.innerHTML = `<div class="card empty">The agent is working: each step is one LLM call and one tool call.</div>`;
+  try {
+    const r = await api("POST", "/v1/agent", {task, fault: $("#fault").checked ? "predict" : "", drop_policy: $("#drop").checked});
+    out.innerHTML = renderRun(r.events, "Result");
+  } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  busy(btn, false);
+};
+
+// Traces
+async function loadTraces() {
+  const out = $("#traces-out");
+  try {
+    const runs = await api("GET", "/v1/traces?limit=60");
+    if (!runs.length) { out.innerHTML = '<div class="empty">No runs yet: run the agent first.</div>'; return; }
+    out.innerHTML = `<table><tr><th>started</th><th>task</th><th>stop reason</th><th>steps</th><th>cost</th><th>latency</th></tr>
+      ${runs.map(r => `<tr class="clickable" data-id="${esc(r.run_id)}"><td class="small">${new Date(r.started * 1000).toLocaleString()}</td>
+        <td><div class="ellipsis">${esc(r.task)}</div></td><td><span class="badge b-${esc(r.stop_reason === "budget_exhausted" ? "budget_exhausted" : r.status)}">${esc(r.stop_reason || "running")}</span></td>
+        <td>${r.steps ?? "–"}</td><td>${usd(r.cost_usd)}</td><td>${r.latency_s == null ? "–" : Number(r.latency_s).toFixed(1) + " s"}</td></tr>`).join("")}</table>`;
+    out.querySelectorAll("tr.clickable").forEach(tr => tr.onclick = async () => {
+      const ev = await api("GET", "/v1/traces/" + tr.dataset.id);
+      $("#trace-view").innerHTML = renderRun(ev, "Trace " + tr.dataset.id);
+      $("#trace-view").scrollIntoView({behavior: "smooth"});
+    });
+  } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+$("#btn-refresh").onclick = loadTraces;
+</script>
+</body>
+</html>

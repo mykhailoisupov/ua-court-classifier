@@ -171,3 +171,28 @@ class MonitorConfig:    # monitoring.drift: the current window against the refer
     quality_hours: int = 24         # labelled requests of the last N hours give the quality metrics
     retrain_hours: int = 24         # labelled requests of the last N hours: the new data
     new_holdout_share: float = 0.3  # the latest share of them scores both models, not trained on
+
+
+# Agent: a bounded tool-calling loop over the two services (courtcls.agent). Inside the cluster
+# the ConfigMap sets CATEGORY_API_URL, RAG_API_URL and AGENT_TRACE_DIR.
+
+@dataclass
+class AgentConfig:
+    llm: LLMConfig = field(default_factory=LLMConfig)    # plans and writes the answer
+    system_prompt: str = "prompts/agent_system.txt"
+    tasks: str = "data/eval/agent_tasks.jsonl"          # the evaluation set
+    experiment: str = "ua-court-agent"      # one MLflow run per evaluation pass
+    # The step budget: one step = one LLM call and the tool call it asks for. Every task in the
+    # evaluation set needs at most 3 (predict, retrieve, finish); 6 leaves room for one retry of
+    # each tool and stops a loop that keeps retrying a failing tool after 6 calls.
+    max_steps: int = 6
+    # The only tools the loop executes. Every other tool in the catalogue (tools.CATALOGUE) is
+    # an action for a human, design doc 5.5: a call to it is refused and written to the trace.
+    allowlist: tuple[str, ...] = ("predict", "retrieve", "finish")
+    max_tokens: int = 700           # per LLM call
+    retrieve_k: int = 5             # chunks the retrieve tool returns by default
+    retrieve_chars: int = 1200      # each chunk is cut here (tokens are the cost)
+    tool_timeout_s: float = 30.0
+    category_api_url: str = "http://localhost:8000"     # env CATEGORY_API_URL
+    rag_api_url: str = "http://localhost:8001"          # env RAG_API_URL
+    trace_dir: str = "traces/agent"     # env AGENT_TRACE_DIR: one JSON-lines file per run

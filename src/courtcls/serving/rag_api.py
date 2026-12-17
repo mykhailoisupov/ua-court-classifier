@@ -30,6 +30,7 @@ GIT_COMMIT = os.environ.get("GIT_COMMIT", "unknown")
 CITATION = re.compile(r"\[(\d{5,})\]")
 
 REQUESTS = Counter("courtcls_rag_requests_total", "Questions answered", ["status"])
+RETRIEVALS = Counter("courtcls_rag_retrievals_total", "Retrieval-only requests (/v1/retrieve)")
 LATENCY = Histogram("courtcls_rag_latency_seconds", "Time to answer, by stage", ["stage"],
                     buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 10, 20))
 TOKENS = Counter("courtcls_rag_tokens_total", "LLM tokens", ["direction"])
@@ -100,20 +101,44 @@ class Question(BaseModel):
     question: str = Field(description="a question about earlier rulings, in Ukrainian")
 
 
-@app.post("/v1/ask")
-def ask(q: Question) -> dict:
+class Query(BaseModel):
+    query: str = Field(description="what to look for in earlier rulings, in Ukrainian")
+    k: int = Field(CFG.retrieval.top_k, ge=1, le=10, description="how many chunks")
+    max_chars: int = Field(1500, ge=100, le=CFG.retrieval.chunk_size,
+                           description="each chunk is cut to this many characters")
+
+
+def search(query: str, k: int) -> list[dict]:
+    """The k chunks nearest to the query; the retrieval half of /v1/ask, without the LLM."""
     if STATE.llm is None:
         REQUESTS.labels("503").inc()
         raise HTTPException(503, "not ready")
     start = time.perf_counter()
     con = connect()
     try:
-        chunks = retrieve(con, STATE.key, STATE.embedder.queries([q.question])[0],
-                          CFG.retrieval.top_k)
+        chunks = retrieve(con, STATE.key, STATE.embedder.queries([query])[0], k)
     finally:
         con.close()
-    retrieved = time.perf_counter()
-    LATENCY.labels("retrieval").observe(retrieved - start)
+    LATENCY.labels("retrieval").observe(time.perf_counter() - start)
+    return chunks
+
+
+@app.post("/v1/retrieve")
+def retrieve_chunks(q: Query) -> dict:
+    """Top-k chunks of earlier rulings for a query: no LLM call, no cost (the agent's tool)."""
+    start = time.perf_counter()
+    chunks = search(q.query, q.k)
+    RETRIEVALS.inc()
+    return {"index_key": STATE.key, "latency_s": round(time.perf_counter() - start, 3),
+            "chunks": [{"doc_id": c["doc_id"], "chunk_no": c["chunk_no"],
+                        "distance": round(float(c["distance"]), 4),
+                        "content": c["content"][:q.max_chars]} for c in chunks]}
+
+
+@app.post("/v1/ask")
+def ask(q: Question) -> dict:
+    start = time.perf_counter()
+    chunks = search(q.question, CFG.retrieval.top_k)
     prompt = render(CFG.answer_prompt, question=q.question, context="\n\n".join(
         f"[{c['doc_id']}] {c['content']}" for c in chunks))
     call = STATE.llm.chat(prompt, CFG.answer_max_tokens)

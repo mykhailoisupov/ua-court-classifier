@@ -18,6 +18,7 @@ from courtcls.config import ServingConfig
 
 _lock = threading.Lock()
 # Codes stay text: read as numbers, "06" would become 6 and no longer match the reference
+AGENT_PREFIX = "agent-"        # request ids of the agent's predict tool (courtcls.agent.tools)
 TEXT_COLUMNS = {c: str for c in ("request_id", "category_code", "court_code", "court_region",
                                  "prediction", "model_version", "defendant_type")}
 
@@ -37,7 +38,11 @@ def append(kind: str, record: dict) -> None:
 
 
 def read(kind: str, since: datetime | None = None, until: datetime | None = None) -> pd.DataFrame:
-    """Every line of `kind` with since < ts <= until, oldest first."""
+    """Every line of `kind` with since < ts <= until, oldest first.
+
+    Requests the agent sent (request_id `agent-…`) are left out: they include evaluation passes
+    that repeat the same claims, so they are not the clerks' traffic the monitor watches.
+    """
     folder = monitor_dir() / kind
     frames = []
     for file in sorted(folder.glob("*.jsonl")):
@@ -49,6 +54,8 @@ def read(kind: str, since: datetime | None = None, until: datetime | None = None
         return pd.DataFrame(columns=["ts"])
     df = pd.concat(frames, ignore_index=True)
     df["ts"] = pd.to_datetime(df.ts, utc=True, format="ISO8601")
+    if kind == "requests" and "request_id" in df:
+        df = df[~df.request_id.fillna("").str.startswith(AGENT_PREFIX)]
     if since is not None:
         df = df[df.ts > since]
     if until is not None:

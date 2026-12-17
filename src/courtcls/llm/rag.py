@@ -20,8 +20,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from pgvector.psycopg2 import register_vector
-from psycopg2.extras import execute_values
 
 from courtcls.config import SAMPLE_DIR, RetrievalConfig, TrainConfig
 from courtcls.data import pipeline, text, warehouse
@@ -129,6 +127,8 @@ class Embedder:
 
 def connect():
     """A psycopg2 connection to the warehouse that reads and writes vectors."""
+    from pgvector.psycopg2 import register_vector  # rag group; chunk() and the keys need none
+
     con = warehouse.engine().raw_connection()
     with con.cursor() as cur:
         cur.execute(DDL)
@@ -148,6 +148,8 @@ def index_info(con, key: str) -> dict | None:
 
 def build(cfg: RetrievalConfig, source: str = "warehouse") -> dict:
     """Rebuild one index: delete it and insert it again in one transaction (idempotent)."""
+    from psycopg2.extras import execute_values
+
     docs, data_version = corpus(cfg, source=source)
     rows = [(doc_id, n, piece) for doc_id, body in zip(docs.doc_id, docs.text, strict=True)
             for n, piece in enumerate(chunk(body, cfg.chunk_size, cfg.overlap))]

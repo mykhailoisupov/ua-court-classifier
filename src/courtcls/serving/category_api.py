@@ -149,6 +149,9 @@ def suggest(claim: Claim) -> dict:
         FALLBACKS.inc()
         fallback, described = True, None
         top3 = [(c, None) for c in rule_top3(x.defendant_type[0])]
+        if not top3:    # no rule table either: nothing honest to suggest
+            REQUESTS.labels("suggest", "503").inc()
+            raise HTTPException(503, "model failed and no rule baseline is loaded") from e
     latency = time.perf_counter() - start
     LATENCY.observe(latency)
     REQUESTS.labels("suggest", "200").inc()

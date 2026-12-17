@@ -75,6 +75,39 @@ class LLM:
         return Call(reply.choices[0].message.content or "", usage.prompt_tokens, cached,
                     usage.completion_tokens, reasoning, latency)
 
+    def complete(self, messages: list[dict], max_tokens: int, tools: list[dict] | None = None,
+                 temperature: float | None = None):
+        """One call with a message history and tool schemas: (the assistant message, Call).
+
+        The model must call exactly one tool per call (tool_choice required, no parallel calls),
+        so a step of the agent loop is one LLM call and one tool call. On an API error the
+        message is None and Call.error says why."""
+        kwargs = {"model": self.cfg.model, "messages": messages, "seed": self.cfg.seed,
+                  "temperature": self.cfg.temperature if temperature is None else temperature,
+                  "max_completion_tokens": max_tokens}
+        if self.cfg.reasoning_effort:
+            kwargs["reasoning_effort"] = self.cfg.reasoning_effort
+        if tools:
+            kwargs.update(tools=tools, tool_choice="required", parallel_tool_calls=False)
+        start = time.perf_counter()
+        try:
+            reply = self.client.chat.completions.create(**kwargs)
+        except Exception as e:  # noqa: BLE001 - the caller records the failure and stops
+            return None, Call("", 0, 0, 0, 0, time.perf_counter() - start,
+                              f"{type(e).__name__}: {e}")
+        usage = reply.usage
+        cached = getattr(usage.prompt_tokens_details, "cached_tokens", 0) or 0
+        reasoning = getattr(usage.completion_tokens_details, "reasoning_tokens", 0) or 0
+        message = reply.choices[0].message
+        return message, Call(message.content or "", usage.prompt_tokens, cached,
+                             usage.completion_tokens, reasoning, time.perf_counter() - start)
+
+    def cost(self, call: Call) -> float:
+        """USD of one call at the configured prices."""
+        return ((call.tokens_in - call.tokens_cached) * self.cfg.price_in
+                + call.tokens_cached * self.cfg.price_cached_in
+                + call.tokens_out * self.cfg.price_out) / 1e6
+
     def map(self, prompts: list[str], max_tokens: int, json_mode: bool = False) -> list[Call]:
         """All prompts, cfg.workers at a time, results in the order of the prompts."""
         with ThreadPoolExecutor(self.cfg.workers) as pool:

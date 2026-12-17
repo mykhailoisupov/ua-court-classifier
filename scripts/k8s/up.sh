@@ -41,7 +41,8 @@ for f in k8s/*.yaml; do sed "s/\${TAG}/$TAG/g" "$f" | kubectl --context "$PROFIL
 $K rollout restart deploy/alertmanager deploy/prometheus deploy/grafana >/dev/null
 # An uncommitted build keeps the same "-dirty" tag, so Kubernetes sees no change: restart.
 if [[ "$TAG" == *-dirty ]]; then
-  $K rollout restart deploy/category-api deploy/rag-api deploy/retrain-trigger >/dev/null
+  $K rollout restart deploy/category-api deploy/rag-api deploy/agent-api \
+    deploy/retrain-trigger >/dev/null
 fi
 $K rollout status deploy/postgres --timeout=300s
 $K rollout status deploy/mlflow --timeout=300s
@@ -73,7 +74,7 @@ else
 fi
 
 step "Wait for every service to be ready"
-for d in category-api rag-api retrain-trigger pushgateway prometheus alertmanager grafana; do
+for d in category-api rag-api agent-api retrain-trigger pushgateway prometheus alertmanager grafana; do
   $K rollout status "deploy/$d" --timeout=600s
 done
 
@@ -88,9 +89,11 @@ if [ -n "$(grep '^OPENAI_API_KEY=.' .env || true)" ]; then
   curl -fsS -X POST "localhost:18001/v1/ask" -H "Content-Type: application/json" \
     -d '{"question": "Чи можна оскаржити відмову пенсійного фонду у перерахунку пенсії?"}' \
     | head -c 600; echo
+  forward agent-api 18002 8002
+  curl -fsS "localhost:18002/api/status" | head -c 300; echo
 fi
 
 step "Cluster state"
 $K get pods,svc
 echo
-echo "Up in $(( $(date +%s) - START )) s, image tag $TAG. Open the UIs: make k8s-forward"
+echo "Up in $(( $(date +%s) - START )) s, image tag $TAG. Open the UIs: make k8s-forward (console: http://localhost:$PORT_AGENT)"

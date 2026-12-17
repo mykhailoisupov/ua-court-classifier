@@ -1,0 +1,16 @@
+# The three monitoring windows (make drift-now after each batch), 2026-12-17, champion version 1
+window 16:39:15-16:42:20: 902 rows, PSI {'claim_chars': 0.08, 'oov_rate': 0.031, 'defendant_type': 0.12, 'court_region': 0.125, 'prediction': 0.223}, drifted {'prediction': 0.223}
+window 16:42:32-16:42:41: 500 rows, PSI {'claim_chars': 0.082, 'oov_rate': 0.018, 'defendant_type': 0.083, 'court_region': 0.082, 'prediction': 0.14}, drifted none
+window 16:42:50-16:42:59: 500 rows, PSI {'claim_chars': 0.064, 'oov_rate': 0.021, 'defendant_type': 0.633, 'court_region': 0.201, 'prediction': 0.536}, drifted {'defendant_type': 0.633, 'court_region': 0.201, 'prediction': 0.536}
+
+# Prometheus: InputDriftPartyType firing since 2026-12-17T16:43:27Z
+# curl -s localhost:9093/api/v2/alerts (Alertmanager)
+InputDriftPartyType active since 2026-12-17T16:43:27.464Z receivers ['retrain-trigger', 'telegram']
+
+# kubectl logs deploy/retrain-trigger
+alert InputDriftPartyType firing since 2026-12-17T16:43:27.464Z: created job retrain-alert-bshnn
+
+# kubectl logs job/retrain-alert-bshnn
+candidate version 2 (alias challenger) from run 131c81f46a7e4b62830dedf91b8db991; trained on 3765 + 395 new labelled rows
+  old test set (784): macro-F1 candidate 0.5965 vs champion 0.6106; top-1 0.7245 vs 0.7258
+  new held-out requests (170): macro-F1 candidate 0.4723 vs champion 0.4484; top-1 0.7882 vs 0.7706

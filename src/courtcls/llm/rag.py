@@ -3,6 +3,8 @@ Query path: question -> embedding -> the top-k nearest chunks.
 
     make index                              # = uv run --group rag python -m courtcls.llm.rag
     make index ARGS="--chunk-size 400"      # one setting changed, for the sweep
+    ... python -m courtcls.llm.rag --source files   # features rebuilt from data/raw/sample (the
+                                                    # cluster's database has no feature table)
 
 The corpus is the full text of training-period rulings (masked like the features), sampled with
 the seed from the DVC-tracked files. Every setting is in config.RetrievalConfig. An index is
@@ -23,7 +25,7 @@ from psycopg2.extras import execute_values
 
 from courtcls.config import SAMPLE_DIR, RetrievalConfig, TrainConfig
 from courtcls.data import pipeline, text, warehouse
-from courtcls.training.train import split
+from courtcls.training.train import features_from_files, split
 
 DDL = """
 CREATE SCHEMA IF NOT EXISTS rag;
@@ -69,10 +71,14 @@ def index_key(cfg: RetrievalConfig, data_version: str) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:12]
 
 
-def corpus(cfg: RetrievalConfig, data_dir: Path = SAMPLE_DIR) -> tuple[pd.DataFrame, str]:
+def corpus(cfg: RetrievalConfig, data_dir: Path = SAMPLE_DIR,
+           source: str = "warehouse") -> tuple[pd.DataFrame, str]:
     """(doc_id, text) of the sampled training-period rulings, and the data version."""
     train_cfg = TrainConfig()
-    feats = warehouse.read_features(warehouse.engine(), train_cfg.feature_version)
+    if source == "warehouse":
+        feats = warehouse.read_features(warehouse.engine(), train_cfg.feature_version)
+    else:
+        feats = features_from_files(Path.cwd(), data_dir, train_cfg.feature_version)
     versions = feats.data_version.unique()
     if len(versions) != 1:
         raise SystemExit(f"features mix data versions {versions}: rerun the DAG for all months")
@@ -140,9 +146,9 @@ def index_info(con, key: str) -> dict | None:
         else None
 
 
-def build(cfg: RetrievalConfig) -> dict:
+def build(cfg: RetrievalConfig, source: str = "warehouse") -> dict:
     """Rebuild one index: delete it and insert it again in one transaction (idempotent)."""
-    docs, data_version = corpus(cfg)
+    docs, data_version = corpus(cfg, source=source)
     rows = [(doc_id, n, piece) for doc_id, body in zip(docs.doc_id, docs.text, strict=True)
             for n, piece in enumerate(chunk(body, cfg.chunk_size, cfg.overlap))]
     vectors = Embedder(cfg).passages([r[2] for r in rows])
@@ -176,8 +182,10 @@ def retrieve(con, key: str, vector: np.ndarray, k: int) -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     add_overrides(ap)
-    cfg = apply_overrides(RetrievalConfig(), ap.parse_args())
-    result = build(cfg)
+    ap.add_argument("--source", choices=["warehouse", "files"], default="warehouse")
+    args = ap.parse_args()
+    cfg = apply_overrides(RetrievalConfig(), args)
+    result = build(cfg, args.source)
     print(f"index {result['index_key']} (chunk_size={cfg.chunk_size}, overlap={cfg.overlap}, "
           f"{cfg.embedding_model}, data {result['data_version']})")
     print(f"documents: {result['docs']}  chunks: {result['chunks']}")

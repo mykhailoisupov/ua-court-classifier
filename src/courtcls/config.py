@@ -144,3 +144,30 @@ class RagConfig:            # rag_questions and rag_eval
     answer_max_tokens: int = 300
     judge_max_tokens: int = 150
     question_max_tokens: int = 400
+
+
+# Serving and monitoring. The services and jobs read these defaults; inside the cluster the
+# ConfigMap `courtcls-config` sets the addresses (MLFLOW_TRACKING_URI, WAREHOUSE_URL, ...) and
+# MODEL_ALIAS as environment variables, and the Secret sets the passwords and the API key.
+
+@dataclass
+class ServingConfig:    # serving.category_api and serving.rag_api
+    model_name: str = MODEL_NAME
+    alias: str = CHAMPION           # env MODEL_ALIAS; promotion = moving this alias
+    load_retry_s: float = 15.0      # the model is missing: stay not ready, retry after this
+    monitor_dir: str = "monitoring-data"    # env MONITOR_DIR: request log, labels, reports
+    categories: str = "prompts/categories.tsv"
+
+
+@dataclass
+class MonitorConfig:    # monitoring.drift: the current window against the reference window
+    experiment: str = "ua-court-monitoring"     # one MLflow run per window, with the HTML report
+    min_rows: int = 500             # fewer requests since the last window: wait for more
+    method: str = "psi"             # population stability index for every column
+    threshold: float = 0.2          # PSI above which a column counts as drifted (README, "Drift")
+    alert_column: str = "defendant_type"    # its PSI fires the retraining alert (Prometheus rule)
+    numerical: tuple[str, ...] = ("claim_chars", "oov_rate")
+    categorical: tuple[str, ...] = ("defendant_type", "court_region", "prediction")
+    quality_hours: int = 24         # labelled requests of the last N hours give the quality metrics
+    retrain_hours: int = 24         # labelled requests of the last N hours: the new data
+    new_holdout_share: float = 0.3  # the latest share of them scores both models, not trained on

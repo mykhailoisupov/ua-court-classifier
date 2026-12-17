@@ -1,0 +1,50 @@
+# PostgreSQL 16 with pgvector: the MLflow backend store and the retrieval index (rag.chunks).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: pgdata, namespace: courtcls}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: courtcls, labels: {app: postgres}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:0.8.7-pg16-trixie
+          env:
+            - {name: POSTGRES_USER, value: postgres}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: courtcls-secrets, key: POSTGRES_PASSWORD}}
+            - name: APP_DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: courtcls-secrets, key: APP_DB_PASSWORD}}
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: [pg_isready, -U, postgres]}
+            periodSeconds: 5
+          resources:
+            requests: {memory: 128Mi, cpu: 100m}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: pgdata}
+        - name: init   # docker/postgres/init.sh: users and databases airflow, mlflow, warehouse
+          configMap: {name: postgres-init}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: courtcls}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432, targetPort: 5432}]

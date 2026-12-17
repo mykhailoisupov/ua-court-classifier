@@ -1,0 +1,29 @@
+# Everything of the project lives in one namespace; `kubectl delete namespace courtcls` removes it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: courtcls
+---
+# Addresses and the alias, read by every service and job as environment variables. Passwords and
+# the API key are in the Secret courtcls-secrets (created from .env by scripts/k8s/up.sh).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: courtcls-config
+  namespace: courtcls
+data:
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  MODEL_ALIAS: champion
+  MONITOR_DIR: /data
+  PUSHGATEWAY_URL: pushgateway:9091
+  MLFLOW_DISABLE_AGENT_HINT: "1"
+---
+# Request log, labels, drift state and reports: written by category-api, read by the jobs.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: monitoring-data
+  namespace: courtcls
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}

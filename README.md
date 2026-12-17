@@ -51,6 +51,10 @@ make reproduce    # rebuild the champion from its data version and commit, compa
 make llm-baseline # the test set classified zero-shot by the LLM (~3 min, ~$0.11)
 make index        # retrieval index over 400 rulings; prints the document and chunk counts (~1 min)
 make rag-eval     # retrieval and answer metrics on data/eval/rag_questions.jsonl (~1 min, ~$0.03)
+
+# Serving on Minikube (needs minikube 1.33.1; see Serving on Minikube)
+make k8s-up       # cluster, images, services, monitoring; smoke request to each service
+make k8s-forward  # the UIs on localhost
 ```
 
 `make index` and `make rag-eval` use the `rag` dependency group (sentence-transformers on CPU, ~0.5 GB model download on first use); `make setup` and CI do not install it.
@@ -440,21 +444,169 @@ PSI over the 21 classes: **0.167**, a moderate shift. The model's intercepts enc
 
 **Upstream changes** are not drift in the statistical sense but break the model the same way: the register changes its file format, a download is cut short, a column is renamed. The quality gate catches these per batch (see [Quality gate](#quality-gate); the broken June batch is exactly this case).
 
-**How this project watches for it** (built in Lab 4, `docs/design.md` §6.6). Labels arrive only when the first ruling is published, so most months are monitored without them:
+**How this project watches for it** (Lab 4, [Serving on Minikube](#serving-on-minikube)). Labels arrive late, so the drift job compares what it can see right away (the inputs and the model's answers) and uses labels only for quality:
 
-| Signal | Detects | Alert |
+| Column (PSI, current window vs training rows) | Kind of drift | Alert | Then |
+|---|---|---|---|
+| party type (`defendant_type`) | the case mix changed in the world | `InputDriftPartyType`, PSI > 0.2 | Telegram **and** retraining (candidate `challenger`) |
+| claim length | broken input (e.g. text cut upstream) | `InputDriftClaimLength`, PSI > 0.2 | Telegram only: fix the source, do not retrain |
+| share of unknown words | broken input or new wording | `InputDriftVocabulary`, PSI > 0.2 | Telegram only |
+| court region, predicted category | dashboard only | none | the predicted category drifts by itself (PSI ~0.2 on normal data) |
+| macro-F1, top-1, top-3 of labelled requests (last 24 h) | concept drift, once labels arrive | dashboard | |
+
+**Why 0.2, on party type.** The consumer is the court clerk, through the ML engineer who keeps the suggestions trustworthy. A false alarm costs the engineer about ten minutes (open the dashboard and the drift report, see nothing changed) and one unneeded retraining run of ~4 minutes of CPU, which never reaches the clerk because promotion is manual. A missed drift costs more: a model trained on 2021's case mix under-suggests the categories that grew (§ prior shift above), so clerks correct more suggestions for weeks until the monthly retraining. So we accept rare false alarms and want almost every real shift caught. `make drift-threshold` measured both on 50 windows of 500 held-out cases ([`docs/evidence/drift-threshold.txt`](docs/evidence/drift-threshold.txt)): without a shift, party-type PSI was at most 0.155 (99th percentile), so 0.2 gave **no false alarm in 50 windows**; with the injected shift (half the window against social-protection offices and military units) it was 0.65 at the median, so 0.2 caught **50 of 50**. 0.15 would already give 2% false alarms, and 0.2 is also the usual "moderate shift" line for PSI. The window must hold at least 500 requests: with 300, the noise reached the threshold in ~1% of normal windows. We alert on this column's PSI and not on Evidently's share of drifted columns: the shift moves one or two of five columns (share 0.6 here only because court region and predicted category move with the case mix), and the predicted category alone would fire on normal windows.
+
+## Serving on Minikube
+
+Lab 4 runs the model and the LLM component as two services in a local Kubernetes cluster, next to their own MLflow, watched by a drift job, Prometheus and Grafana; alerts reach the ML engineer on Telegram. The design is in [`docs/design.md`](docs/design.md) §6.1 (topology) and §6.6 (monitoring).
+
+### Bring it up
+
+Needs, besides `make setup` and `make data`: Docker Desktop with 8 GB, [minikube 1.33.1](https://github.com/kubernetes/minikube/releases/tag/v1.33.1) and `kubectl` (Docker Desktop ships one). In `.env`: `OPENAI_API_KEY`, and for alerts `TELEGRAM_BOT_TOKEN` from @BotFather; after writing to the bot once, `make telegram-chat-id` prints the value for `TELEGRAM_CHAT_ID`.
+
+```bash
+make k8s-up        # the one command (scripts/k8s/up.sh), below
+make k8s-forward   # every UI on localhost until Ctrl-C (table below)
+make k8s-stop      # stop the cluster, state kept; make k8s-up starts it again
+make k8s-dashboard # the Kubernetes dashboard in the browser (pick namespace courtcls)
+```
+
+`make k8s-up` starts Minikube (profile `courtcls`, Kubernetes 1.30, 6 GB, 4 CPUs), builds the two images inside it with the **tag = the commit**, applies everything in `k8s/`, trains and registers the model in the cluster's MLflow and builds the retrieval index **if they are missing** (from `data/raw/sample`, on the host), waits until every Deployment is ready and sends a smoke request to each service. TIMING_PLACEHOLDER
+
+| Component (namespace `courtcls`) | Kind | Job |
 |---|---|---|
-| PSI of predicted categories vs the previous 3 months | label drift, early | PSI > 0.2 |
-| Input descriptors: text length, out-of-vocabulary share, party-type mix, court mix | data drift | drift on ≥ 2 descriptors |
-| Accuracy for month M, computed once its labels arrive (after month M+2) | concept drift | below target |
+| `category-api` | Deployment + Service :8000 | the model: `POST /v1/suggest`, `POST /v1/feedback`, `/health/live`, `/health/ready`, `/metrics` |
+| `rag-api` | Deployment + Service :8001 | the LLM component: `POST /v1/ask`; calls the OpenAI API over HTTP, no model in the cluster |
+| `mlflow` | Deployment + Service :5000 | tracking server and registry (official image + psycopg2), one worker |
+| `postgres` | Deployment + Service :5432 | MLflow's database and the pgvector index |
+| `drift-monitor` | CronJob, every 10 min | Evidently PSI of the current window vs the training rows → Pushgateway, report → MLflow |
+| `pushgateway`, `prometheus`, `alertmanager`, `grafana` | Deployments + Services | metrics, alert rules (`monitoring/prometheus/rules.yml`), routing to Telegram, dashboard |
+| `retrain-trigger` | Deployment + Service :8080 | receives the drift alert, starts a Job from the suspended CronJob `retrain` |
+| `courtcls-config` / `courtcls-secrets`, `alertmanager-config` | ConfigMap / Secrets | addresses and the model alias / passwords, API key, Telegram token (from `.env`, never in git) |
+| `monitoring-data` | PersistentVolumeClaim | request log, labels, reports |
 
-The response is retraining on a recent window, so the alias `champion` moves to a model that knows the new mix.
+```
+PODS_PLACEHOLDER
+```
+
+| Service (after `make k8s-forward`) | Address |
+|---|---|
+| category-api, rag-api | http://localhost:8000/docs, http://localhost:8001/docs |
+| MLflow in the cluster | http://localhost:5050 |
+| Grafana (dashboard "ua-court-classifier: serving and drift") | http://localhost:3000 |
+| Prometheus (alerts) / Alertmanager / Pushgateway | http://localhost:9090/alerts, :9093, :9091 |
+
+### Images tagged with the commit
+
+`scripts/k8s/build.sh` (`make k8s-build`) builds `docker/category-api/Dockerfile` and `docker/rag-api/Dockerfile` from the repository with the tag `git rev-parse --short=12 HEAD` (`-dirty` if the tree has uncommitted changes) and bakes the full commit into the image (`GIT_COMMIT`, label `org.opencontainers.image.revision`). Each service reports it on `/health/ready` and on `/metrics` (`courtcls_model_info{image_commit=…}`), so a wrong answer leads to the image, the image to the commit, and the commit to the code. The images contain the code, the prompts and `data/raw/sample.dvc`, never a model: the drift job, the retraining Job and `retrain-trigger` reuse the `category-api` image with another command.
+
+### Health contract
+
+`/health/live` answers as soon as the process runs; `/health/ready` answers 503 until the model is loaded from the registry (`category-api`) or until the embedding model, the index and the API key are there (`rag-api`). Kubernetes sends traffic only to ready pods. `make k8s-missing-model` deploys a copy of `category-api` whose alias does not exist ([`docs/evidence/missing-model.txt`](docs/evidence/missing-model.txt)):
+
+```
+NAME                                    READY   STATUS    RESTARTS   AGE
+category-api-nomodel-58b9bf647f-p92q2   0/1     Running   0          60s
+NAME                   ENDPOINTS   AGE
+category-api-nomodel               60s          ← no endpoints: the Service sends it nothing
+{"status":"alive"} HTTP 200
+{"status":"not ready","reason":"RestException: INVALID_PARAMETER_VALUE: Registered model alias does-not-exist not found.","alias":"does-not-exist"} HTTP 503
+```
+
+### Promotion is a registry operation
+
+`category-api` loads `models:/ua-court-classifier@champion`. `make promote VERSION=2` moves the alias, restarts the Deployment and asks the prediction endpoint which version answered ([`docs/evidence/promote.txt`](docs/evidence/promote.txt)):
+
+```
+$ make promote VERSION=2
+ua-court-classifier@champion: version 1 -> 2
+image before: courtcls-category-api:e5c83ea85254-dirty
+deployment.apps/category-api restarted
+deployment "category-api" successfully rolled out
+image after:  courtcls-category-api:e5c83ea85254-dirty
+prediction endpoint reports model_version 2
+
+$ make promote VERSION=1   # rollback: the same alias move
+ua-court-classifier@champion: version 2 -> 1
+image before: courtcls-category-api:e5c83ea85254-dirty
+deployment.apps/category-api restarted
+deployment "category-api" successfully rolled out
+image after:  courtcls-category-api:e5c83ea85254-dirty
+prediction endpoint reports model_version 1
+```
+
+The image is the same before and after; the rollback is the same one-line alias move.
+
+### Monitoring, drift and the alert
+
+Every answered request is logged; the CronJob `drift-monitor` turns the requests since the last window (at least 500) into one monitoring window: PSI of five columns against the champion's training rows, pushed to the Pushgateway, plus an Evidently HTML report and an MLflow run in the experiment `ua-court-monitoring`. The threshold and why: [Drift](#drift). The demo, three windows (`make drift-now` runs the job without waiting for the schedule):
+
+```bash
+uv run python scripts/benchmark.py     # window 1: ~900 normal requests (the benchmark below)
+make replay ARGS="--rows 500 --labels"                          # window 2: 500 normal cases
+make drift-now
+make replay ARGS="--rows 500 --start 500 --shift mix --labels"  # window 3: the injected shift
+make drift-now
+```
+
+**The injected shift** (`--shift mix`, `courtcls.monitoring.replay`): window 3 takes **50%** of its 500 held-out cases from claims against social-protection offices and military units (22% in window 2), the rest from the other party types; the claims themselves are unchanged. This is the change the register shows after February 2022, when such claims grew. `--labels` sends each case's true category back as the clerk's choice.
+
+```
+window 1  16:39:15-16:42:20: 902 rows, PSI {'claim_chars': 0.08, 'oov_rate': 0.031, 'defendant_type': 0.12, 'court_region': 0.125, 'prediction': 0.223}, drifted {'prediction': 0.223}
+window 2  16:42:32-16:42:41: 500 rows, PSI {'claim_chars': 0.082, 'oov_rate': 0.018, 'defendant_type': 0.083, 'court_region': 0.082, 'prediction': 0.14}, drifted none
+window 3  16:42:50-16:42:59: 500 rows, PSI {'claim_chars': 0.064, 'oov_rate': 0.021, 'defendant_type': 0.633, 'court_region': 0.201, 'prediction': 0.536}, drifted {'defendant_type': 0.633, 'court_region': 0.201, 'prediction': 0.536}
+```
+
+Grafana shows the PSI of party type per window against the 0.2 line, next to the service metrics:
+
+![Grafana: drift and service metrics over three windows](docs/img/grafana-drift.png)
+
+Prometheus fired `InputDriftPartyType` and Alertmanager routed it to both receivers ([`docs/evidence/drift-alert-retrain.txt`](docs/evidence/drift-alert-retrain.txt)):
+
+```
+$ curl -s localhost:9093/api/v2/alerts
+InputDriftPartyType active since 2026-12-17T16:43:27.464Z receivers ['retrain-trigger', 'telegram']
+```
+
+The Telegram channel, tested earlier the same day with `CategoryApiDown` (the model alias was missing for 5 minutes; messages now show Kyiv time):
+
+![An alert received in Telegram](docs/img/alert-telegram-category-api-down.png)
+
+### Retraining started by the alert
+
+`retrain-trigger` received the alert and created the Job, with nobody typing a command:
+
+```
+$ kubectl -n courtcls logs deploy/retrain-trigger
+alert InputDriftPartyType firing since 2026-12-17T16:43:27.464Z: created job retrain-alert-bshnn
+
+$ kubectl -n courtcls logs job/retrain-alert-bshnn
+candidate version 2 (alias challenger) from run 131c81f46a7e4b62830dedf91b8db991; trained on 3765 + 395 new labelled rows
+  old test set (784): macro-F1 candidate 0.5965 vs champion 0.6106; top-1 0.7245 vs 0.7258
+  new held-out requests (170): macro-F1 candidate 0.4723 vs champion 0.4484; top-1 0.7882 vs 0.7706
+```
+
+The Job (`courtcls.monitoring.retrain`) trains on the champion's training set plus the earlier 70% of the labelled requests of the last day, registers the result as a new version with alias `challenger`, and scores both models on the champion's test set (no worse on familiar cases?) and on the latest 30% of the new requests (better on what arrives now?). It never moves `champion`: here the candidate is better on the new cases and worse on the old test set, which is a decision for the ML engineer (`docs/design.md` §5.5), and the champion stayed version 1.
+
+### Performance
+
+`uv run python scripts/benchmark.py --rag 20`, through `kubectl port-forward`, one replica each ([`docs/evidence/benchmark.txt`](docs/evidence/benchmark.txt)):
+
+```
+category-api /v1/suggest, 300 held-out claims (median 2142 chars, p90 5500)
+  concurrency 1: p50 10 ms, p95 16 ms, max 21 ms, 91.6 requests/s
+  concurrency 4: p50 35 ms, p95 48 ms, max 58 ms, 109.7 requests/s
+  concurrency 8: p50 79 ms, p95 105 ms, max 149 ms, 99.3 requests/s
+rag-api /v1/ask, 20 questions one at a time: p50 2376 ms, p95 4223 ms, max 5912 ms
+```
+
+`category-api` meets the design's p95 ≤ 300 ms with room to spare. The real load is small: one clerk registers a case every few minutes, and all first-instance administrative courts together register ~1,300–2,400 cases per working day, about 4–5 requests per minute; the design sizes for a 10 requests/s burst (100× headroom), and one replica serves ~100. At that pace a 500-request monitoring window fills in about 2 hours, so the drift job, which runs every 10 minutes, finds a full window ~4–5 times per working day. `rag-api` meets its 5 s budget; the time is the LLM API's.
 
 ## Tracking, registry and lineage
 
 - **MLflow server** (http://localhost:5001): backend store PostgreSQL (database `mlflow`), artifact store MinIO (bucket `mlflow`), artifacts proxied by the server. Clients set `MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD=false` (in `.env`), so model downloads go through the server and not through presigned `minio:9000` URLs the host cannot resolve.
 - **Every run** (experiment `ua-court-classifier`) logs every field of `TrainConfig` as a parameter (e.g. `logreg.C`) plus the row count of each set, attaches the whole config as `config.json`, logs the metrics of the rule and the model and the model, and sets the tags `data_version` (DVC hash), `git_commit`, `git_dirty`, `feature_version`. (Version 1 was trained before `config.py` existed; its run logs the same settings under older parameter names.)
-- **Registry**: `make train` registers the model as `ua-court-classifier`, tags the version with `data_version`, `git_commit` and `run_id`, and moves the alias `champion` to it. The serving API (Lab 4) will load `models:/ua-court-classifier@champion`.
+- **Registry**: `make train` registers the model as `ua-court-classifier`, tags the version with `data_version`, `git_commit` and `run_id`, and moves the alias `champion` to it. `category-api` loads `models:/ua-court-classifier@champion` ([Serving on Minikube](#serving-on-minikube)). Each run also stores the reference window for monitoring and the train/val/test sets for retraining (`monitoring/` artifacts).
 - **Reproduce**: `make reproduce` (or `make reproduce VERSION=1`) reads the version's tags, checks out `git_commit` into `.reproduce/<commit>` (a git worktree), runs `dvc pull` there for the data that commit names, checks it against `data_version`, retrains with features rebuilt from those files, and logs a new run tagged `reproduces=<version>`. It passes if the test macro-F1 is within **0.005** of the registered run (`ReproduceConfig` in `src/courtcls/config.py`). The pipeline is deterministic; the tolerance covers floating-point differences between machines.
 
 Reproduction of version 1 (run `0d01c53c8bed4683a3e5c732588c6c62`, tagged `reproduces=1`): DVC fetched the 15 files of `10f33f94…dir` from MinIO into a checkout of `b24b33d`, and retraining gave
@@ -491,7 +643,14 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | `data/eval/rag_questions.jsonl` | the retrieval evaluation set (the only data file in git) |
 | `dags/ingest_monthly.py` | the Airflow DAG |
 | `scripts/` | `run_month.py` (start one month and wait), `counts.py`, `wait_healthy.py` |
-| `docker-compose.yml`, `docker/` | the local stack |
+| `src/courtcls/serving/` | `category_api.py` the prediction service (suggest, feedback, health, metrics); `rag_api.py` the question-answering service |
+| `src/courtcls/monitoring/` | `descriptors.py` the per-request columns; `logs.py` the request and label log; `drift.py` the drift job (Evidently PSI, quality, Pushgateway, MLflow); `replay.py` held-out traffic with an optional injected shift; `retrain.py` the retraining Job; `trigger.py` the Alertmanager webhook that starts it |
+| `k8s/` | the Kubernetes manifests (namespace `courtcls`), applied in file order |
+| `monitoring/` | Prometheus config and alert rules, Alertmanager template, Grafana dashboard |
+| `scripts/k8s/` | `up.sh` (`make k8s-up`), `build.sh`, `forward.sh`, `promote.sh`, `missing_model.sh`, `secrets.py` (Secrets from `.env`) |
+| `scripts/benchmark.py`, `scripts/drift_threshold.py` | the latency benchmark; the false-alarm and detection rates behind the 0.2 threshold |
+| `docs/evidence/` | command outputs quoted in this README |
+| `docker-compose.yml`, `docker/` | the local stack (Labs 2–3) and the Dockerfiles of the two services and MLflow |
 | `.env.example` | the variables `.env` must define |
 
 ## Known limitations
@@ -501,6 +660,10 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 - The retrieval corpus is 400 first rulings, mostly procedural (proceedings opened, claim left without motion), so many answers repeat; the judge cannot tell a right answer from a right-sounding one taken from a similar case, hence `grounded_answer_score`.
 - The evaluation set has 40 questions written by an LLM; a difference of one or two questions (0.025–0.05) between runs is within noise, and API answers vary slightly even at temperature 0.
 - The embedding model reads 512 tokens (~1,500 characters); chunks of 3,200 characters are retrieved by their first half.
+- The cluster is a laptop Minikube: one replica per service, no ingress (services are reached through `kubectl port-forward`), and the registry, index and request log live on volumes of that cluster.
+- The drift demo replays held-out 2021 rulings; real claims would differ in style (training–serving skew), so the PSI baseline of a real deployment would be rebuilt from its first weeks of requests.
+- Retraining is started by the alert but never promoted automatically: the challenger waits for the ML engineer.
+- Images are built inside Minikube and not pushed to a registry; there is no automatic deployment from CI.
 
 ## Maturity scorecard
 
@@ -516,3 +679,8 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | LLM component evaluated | 40-question set in `data/eval/`; hit rate at k, MRR, judge and grounded answer scores logged per run in experiment `ua-court-rag`; LLM baseline in `ua-court-classifier` next to the model; chunk-size sweep table ([LLM component](#llm-component)) | Lab 3 |
 | Prompts versioned | prompt files in `prompts/`; their SHA-256 is a parameter of every LLM run (`prompt_sha256`, `answer_prompt_sha256`, `judge_prompt_sha256`, …) and the files are run artifacts | Lab 3 |
 | Cost and latency recorded | every LLM run logs tokens in, cached, out and reasoning, `cost_usd`, `latency_p50_s` and `latency_p95_s` per stage ([LLM component](#llm-component)) | Lab 3 |
+| Services containerized | `make k8s-build` builds `courtcls-category-api` and `courtcls-rag-api` from `docker/` with the tag = the commit; `/health/ready` and `/metrics` report it ([Images](#images-tagged-with-the-commit)) | Lab 4 |
+| Services deployed with health contracts | both Deployments ready on Minikube; `make k8s-missing-model` shows live 200, ready 503 and no endpoints when the alias is missing ([Health contract](#health-contract)) | Lab 4 |
+| Monitoring scheduled | CronJob `drift-monitor` every 10 min (Evidently PSI, report in MLflow), Grafana dashboard over three windows ([Monitoring](#monitoring-drift-and-the-alert)) | Lab 4 |
+| Drift signal reaches a human | the injected party-type shift (PSI 0.633 > 0.2) fires `InputDriftPartyType`, sent to Telegram and to the retraining trigger ([Monitoring](#monitoring-drift-and-the-alert), [Retraining](#retraining-started-by-the-alert)) | Lab 4 |
+| One command brings the system up | `make k8s-up` starts the cluster, builds, deploys, registers the model and the index if missing, and answers a smoke request to each service ([Bring it up](#bring-it-up)) | Lab 4 |

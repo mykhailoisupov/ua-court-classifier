@@ -1,0 +1,27 @@
+deployment.apps/category-api-nomodel created
+service/category-api-nomodel created
+waiting 60 s ...
+$ kubectl get pods -l app=category-api-nomodel
+NAME                                    READY   STATUS    RESTARTS   AGE
+category-api-nomodel-58b9bf647f-p92q2   0/1     Running   0          60s
+
+$ kubectl get endpoints category-api-nomodel   (empty: the Service sends no traffic)
+NAME                   ENDPOINTS   AGE
+category-api-nomodel               60s
+
+$ kubectl describe pod (events)
+    Ready:          False
+    Restart Count:  0
+  Warning  Unhealthy  59s                kubelet            spec.containers{category-api-nomodel}: Readiness probe failed: Get "http://10.244.0.33:8000/health/ready": dial tcp 10.244.0.33:8000: connect: connection refused
+  Warning  Unhealthy  5s (x13 over 58s)  kubelet            spec.containers{category-api-nomodel}: Readiness probe failed: HTTP probe failed with statuscode: 503
+
+$ kubectl logs (last lines)
+INFO:     10.244.0.1:56048 - "GET /health/live HTTP/1.1" 200 OK
+INFO:     10.244.0.1:44562 - "GET /health/ready HTTP/1.1" 503 Service Unavailable
+
+$ curl the pod directly (the Service would not route to it): /health/live, /health/ready
+{"status":"alive"} HTTP 200
+{"status":"not ready","reason":"RestException: INVALID_PARAMETER_VALUE: Registered model alias does-not-exist not found.","alias":"does-not-exist"} HTTP 503
+pod "nomodel-probe" deleted from courtcls namespace
+
+removed category-api-nomodel

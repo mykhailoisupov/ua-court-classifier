@@ -1,0 +1,117 @@
+# drift-monitor: every 10 minutes, the requests logged since the last window against the
+# champion's training rows (Evidently PSI); results pushed to the Pushgateway, report to MLflow.
+# Run one now: kubectl -n courtcls create job --from=cronjob/drift-monitor drift-now-1
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: drift-monitor, namespace: courtcls}
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata: {labels: {app: drift-monitor}}
+        spec:
+          restartPolicy: Never
+          securityContext: {runAsUser: 1000, fsGroup: 1000}
+          containers:
+            - name: drift
+              image: courtcls-category-api:${TAG}
+              imagePullPolicy: Never
+              command: [python, -m, courtcls.monitoring.drift]
+              envFrom: [{configMapRef: {name: courtcls-config}}]
+              resources:
+                requests: {memory: 384Mi, cpu: 100m}
+                limits: {memory: 1536Mi}
+              volumeMounts: [{name: monitoring, mountPath: /data}]
+          volumes:
+            - name: monitoring
+              persistentVolumeClaim: {claimName: monitoring-data}
+---
+# retrain: never scheduled (suspended); retrain-trigger creates a Job from this template when the
+# drift alert fires. It registers a candidate with alias `challenger`; promotion stays manual.
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: retrain, namespace: courtcls}
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata: {labels: {app: retrain}}
+        spec:
+          restartPolicy: Never
+          securityContext: {runAsUser: 1000, fsGroup: 1000}
+          containers:
+            - name: retrain
+              image: courtcls-category-api:${TAG}
+              imagePullPolicy: Never
+              command: [python, -m, courtcls.monitoring.retrain]
+              envFrom: [{configMapRef: {name: courtcls-config}}]
+              resources:
+                requests: {memory: 1Gi, cpu: 500m}
+                limits: {memory: 2560Mi}
+              volumeMounts: [{name: monitoring, mountPath: /data, readOnly: true}]
+          volumes:
+            - name: monitoring
+              persistentVolumeClaim: {claimName: monitoring-data}
+---
+# retrain-trigger: Alertmanager's webhook receiver; creates the retrain Job for alerts labelled
+# action="retrain". Its ServiceAccount may read the CronJob and create Jobs, nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: retrain-trigger, namespace: courtcls}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: retrain-trigger, namespace: courtcls}
+rules:
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    resourceNames: [retrain]
+    verbs: [get]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [list, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: retrain-trigger, namespace: courtcls}
+subjects: [{kind: ServiceAccount, name: retrain-trigger, namespace: courtcls}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: retrain-trigger}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: retrain-trigger, namespace: courtcls, labels: {app: retrain-trigger}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: retrain-trigger}}
+  template:
+    metadata: {labels: {app: retrain-trigger}}
+    spec:
+      serviceAccountName: retrain-trigger
+      containers:
+        - name: trigger
+          image: courtcls-category-api:${TAG}
+          imagePullPolicy: Never
+          command: [uvicorn, courtcls.monitoring.trigger:app, --host, 0.0.0.0, --port, "8080"]
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            periodSeconds: 10
+          resources:
+            requests: {memory: 128Mi, cpu: 50m}
+            limits: {memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: retrain-trigger, namespace: courtcls}
+spec:
+  selector: {app: retrain-trigger}
+  ports: [{port: 8080, targetPort: 8080}]

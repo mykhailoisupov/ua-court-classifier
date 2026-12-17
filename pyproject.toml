@@ -29,10 +29,18 @@ dev = [
     "pre-commit>=4.7.0",
     "ruff>=0.17.1",
 ]
+monitor = [
+    "evidently>=0.7.23",
+]
 rag = [
     "pgvector>=0.5.1",
     "sentence-transformers>=6.3.0",
     "torch>=2.15.0",
+]
+serve = [
+    "fastapi>=0.165.2",
+    "prometheus-client>=0.27.0",
+    "uvicorn>=0.56.0",
 ]
 
 [build-system]

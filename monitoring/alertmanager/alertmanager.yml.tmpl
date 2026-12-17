@@ -1,0 +1,32 @@
+# Rendered into the Secret alertmanager-config by scripts/k8s/up.sh, from .env:
+# TELEGRAM_BOT_TOKEN goes into the file telegram-token next to it, TELEGRAM_CHAT_ID below.
+route:
+  receiver: telegram
+  group_by: [alertname]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    # One firing alert = one retraining run: no repeats while it stays firing (30 days).
+    - matchers: ['action="retrain"']
+      receiver: retrain-trigger
+      repeat_interval: 720h
+      continue: true
+    - receiver: telegram
+receivers:
+  - name: telegram
+    telegram_configs:
+      - bot_token_file: /etc/alertmanager/telegram-token
+        chat_id: ${TELEGRAM_CHAT_ID}
+        parse_mode: HTML
+        send_resolved: true
+        message: |-
+          {{ if eq .Status "firing" }}🔴 FIRING{{ else }}✅ RESOLVED{{ end }}: <b>{{ .CommonLabels.alertname }}</b> (ua-court-classifier)
+          {{ range .Alerts }}{{ .Annotations.summary }}
+          {{ if .Annotations.description }}{{ .Annotations.description }}
+          {{ end }}since {{ (.StartsAt | tz "Europe/Kyiv").Format "2006-01-02 15:04" }} Kyiv time
+          {{ end }}
+  - name: retrain-trigger
+    webhook_configs:
+      - url: http://retrain-trigger:8080/alert
+        send_resolved: false

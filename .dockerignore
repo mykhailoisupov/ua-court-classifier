@@ -1,0 +1,10 @@
+# Images get only what they run: the locked environment, the code, the prompts and the data
+# version pointer (rag-api derives its index key from it). No data, secrets or caches.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!prompts/
+!data/raw/sample.dvc
+**/__pycache__

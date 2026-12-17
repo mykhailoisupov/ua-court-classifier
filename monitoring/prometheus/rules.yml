@@ -1,0 +1,81 @@
+# Alert rules (design doc, 6.6). Every alert goes to the ML engineer on Telegram; the drift alert
+# also carries action="retrain", which Alertmanager sends to retrain-trigger as well.
+groups:
+  - name: drift
+    rules:
+      # A change in the world: the mix of party types moved (as after February 2022, when
+      # claims against military units and social-protection offices grew). The new labelled
+      # cases teach the model something, so this alert also starts retraining. 0.2 is
+      # MonitorConfig.threshold; why this value: README, "Drift".
+      - alert: InputDriftPartyType
+        expr: courtcls_drift_score{column="defendant_type"} > 0.2
+        labels: {severity: warning, action: retrain}
+        annotations:
+          summary: "Party-type mix drifted: PSI {{ $value | printf \"%.3f\" }} > 0.2"
+          description: >-
+            The last monitoring window has a different mix of defendants than the training data.
+            Check which party types grew on the dashboard. A retraining candidate is being
+            trained with the labelled new cases (alias challenger); promote it only if it is
+            better on the new cases and no worse on the old test set.
+          value: "{{ $value }}"
+      # Broken input, not a change in the world: notify, do not retrain (fix the source).
+      - alert: InputDriftClaimLength
+        expr: courtcls_drift_score{column="claim_chars"} > 0.2
+        labels: {severity: warning}
+        annotations:
+          summary: "Claim length drifted: PSI {{ $value | printf \"%.3f\" }} > 0.2"
+          description: >-
+            Claims are much shorter or longer than in training: most likely the upstream text
+            extraction changed. Fix the source; retraining on cut claims would learn the bug.
+      - alert: InputDriftVocabulary
+        expr: courtcls_drift_score{column="oov_rate"} > 0.2
+        labels: {severity: warning}
+        annotations:
+          summary: "Claim vocabulary drifted: PSI {{ $value | printf \"%.3f\" }} > 0.2"
+          description: >-
+            Claims use many words the model never saw (another text source, encoding, or new
+            legislation). Check the drift report before trusting the suggestions.
+  - name: freshness
+    rules:
+      # A green job is not a fresh table: alert on the data itself. Courts do not register
+      # cases at weekends (Friday evening to Monday morning is ~63 h), so 72 h: quiet over a
+      # weekend, fires on Monday evening if Monday brought nothing either.
+      - alert: RequestLogStale
+        expr: time() - courtcls_last_request_timestamp_seconds > 72 * 3600
+        labels: {severity: warning}
+        annotations:
+          summary: "No request logged for {{ $value | humanizeDuration }}"
+          description: The drift job runs but category-api logged nothing for three days.
+      - alert: DriftJobNotRunning
+        # 15 min without a push, held for 15 min = 30 min; the hold also covers a fresh cluster
+        # (metric absent until the first run, at most ~11 min after start).
+        expr: time() - courtcls_drift_job_last_run_timestamp_seconds > 900
+          or absent(courtcls_drift_job_last_run_timestamp_seconds)
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: The drift job has not pushed results for over 30 minutes.
+  - name: service
+    rules:
+      - alert: CategoryApiDown
+        expr: up{job="category-api"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "category-api not ready for 5 minutes (model not loaded or pod down)"
+      - alert: CategoryApiSlow
+        expr: >-
+          histogram_quantile(0.95, sum(rate(courtcls_request_latency_seconds_bucket[5m])) by (le))
+          > 0.3
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "category-api p95 latency {{ $value | humanizeDuration }} > 300 ms"
+      - alert: CategoryApiErrors
+        expr: >-
+          sum(rate(courtcls_requests_total{status!="200"}[5m]))
+          / sum(rate(courtcls_requests_total[5m])) > 0.01
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "category-api error rate {{ $value | humanizePercentage }} > 1%"

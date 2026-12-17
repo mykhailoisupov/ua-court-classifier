@@ -1,5 +1,7 @@
 .PHONY: setup lint analysis up down data data-push sample ingest ingest-all counts bad-batch \
-	train reproduce index llm-baseline rag-questions rag-eval
+	train reproduce index llm-baseline rag-questions rag-eval \
+	k8s-up k8s-build k8s-forward k8s-status k8s-dashboard k8s-stop k8s-delete k8s-missing-model promote replay \
+	drift-now drift-threshold telegram-chat-id
 
 # Credentials and client settings (copied from .env.example by `make up`).
 -include .env
@@ -93,3 +95,63 @@ rag-questions:
 # Retrieval and answer metrics on the evaluation set, one MLflow run: [ARGS="--chunk-size 400"]
 rag-eval:
 	$(RAG) courtcls.llm.rag_eval $(ARGS)
+
+# Serving on Minikube. Needs minikube and kubectl (README, "Serving on Minikube") and `make data`.
+PROFILE := $(or $(MINIKUBE_PROFILE),courtcls)
+# Docker Desktop installs kubectl here, outside the default PATH
+export PATH := $(PATH):$(HOME)/.docker/bin
+K8S := kubectl --context $(PROFILE) -n courtcls
+
+# The one command: cluster, images (tag = commit), every component, model + index, smoke requests.
+k8s-up:
+	scripts/k8s/up.sh
+
+k8s-build:
+	scripts/k8s/build.sh
+
+# category-api :8000, rag-api :8001, MLflow :5050, Grafana :3000, Prometheus :9090 ... until Ctrl-C
+k8s-forward:
+	scripts/k8s/forward.sh
+
+k8s-dashboard:  ## the Kubernetes web UI (pods, jobs, logs) in the browser
+	minikube -p $(PROFILE) dashboard
+
+k8s-status:
+	$(K8S) get pods,svc,cronjobs,jobs
+
+# Stop the cluster, state kept (`make k8s-up` starts it again); k8s-delete removes the cluster.
+k8s-stop:
+	minikube -p $(PROFILE) stop
+
+k8s-delete:
+	minikube -p $(PROFILE) delete
+
+# The health contract on purpose: a copy of category-api whose model alias does not exist.
+k8s-missing-model:
+	scripts/k8s/missing_model.sh | tee docs/evidence/missing-model.txt
+
+# Move the alias champion to VERSION, restart category-api, no rebuild: make promote VERSION=2
+promote:
+	scripts/k8s/promote.sh $(VERSION)
+
+# Held-out cases through category-api (needs make k8s-forward): make replay ARGS="--shift mix"
+replay:
+	uv run python -m courtcls.monitoring.replay $(ARGS)
+
+# Run the drift job now instead of waiting for the next 10-minute slot, and print its result.
+drift-now:
+	$(K8S) create job --from=cronjob/drift-monitor drift-now-$$(date +%s)
+	$(K8S) wait --for=condition=complete --timeout=300s \
+		$$($(K8S) get jobs -o name --sort-by=.metadata.creationTimestamp | grep drift-now | tail -1)
+	$(K8S) logs --tail=2 $$($(K8S) get jobs -o name --sort-by=.metadata.creationTimestamp \
+		| grep drift-now | tail -1)
+
+# The chat id for TELEGRAM_CHAT_ID: message the bot once, then run this (prints ids, not the token).
+telegram-chat-id:
+	@uv run python -c "import json, urllib.request; \
+	r = json.load(urllib.request.urlopen('https://api.telegram.org/bot$(TELEGRAM_BOT_TOKEN)/getUpdates')); \
+	print({u['message']['chat']['id']: u['message']['chat'].get('username') for u in r['result'] if 'message' in u} or 'no messages yet: write to the bot first')"
+
+# How the drift metric behaves on held-out windows, with and without the shift (README, "Drift").
+drift-threshold:
+	uv run --group monitor python scripts/drift_threshold.py

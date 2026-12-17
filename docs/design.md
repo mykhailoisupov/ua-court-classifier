@@ -151,10 +151,11 @@ Every feature comes from the request itself, so serving needs no lookup. The fea
 
 ### 5.5 Human in the loop
 
-- **Override:** the clerk always sees top-3 and can pick any category from the full list. The pick is logged as the label and as a business-metric event.
-- **Drift alert:** reviewed by the ML engineer on duty (the author), who decides between "real shift — retrain", "data bug — fix ingestion" and "noise — raise the threshold", and records the decision in the alert ticket.
-- **Promotion:** automated gates (§5.4) propose; the ML engineer approves after looking at the confusion matrix of the changed classes.
-- **Kill switch:** the head of the court office can turn suggestions off (a flag in `category-api`), returning to manual categorization.
+- **Override:** the clerk always sees top-3 and can pick any category from the full list. The pick comes back through `POST /v1/feedback` and is logged as the label (`labels/` next to the request log) and as a business-metric event.
+- **Drift alert:** goes to the ML engineer on duty (the author) on Telegram, from Alertmanager. In the first ten minutes they: (1) open the Grafana dashboard and see which column drifted and since which window; (2) open the window's Evidently report (MLflow experiment `ua-court-monitoring`); (3) decide between "data bug: fix the upstream extraction" (e.g. a broken party-type extraction upstream), "real shift: review the retraining candidate" and "noise: note it and watch the next window"; (4) write the decision in the alert thread. The runbook is the alert's own description and README, "Drift".
+- **Retraining candidate:** the party-type drift alert also starts a retraining Job (claim-length and vocabulary alerts only notify), which registers a new version with alias `challenger`. It never moves `champion`.
+- **Promotion:** the ML engineer compares the challenger with the champion on the same test set (both in the MLflow experiment `ua-court-classifier`; the candidate's run logs `champion_test_macro_f1` next to its own), looks at the confusion matrix of the changed classes, and promotes with `make promote VERSION=<n>`: the alias moves and the Deployment restarts, with no image rebuild.
+- **Kill switch:** the head of the court office can turn suggestions off (scale `category-api` to 0, or a flag in the case-management system), returning to manual categorization.
 
 ## 6. Implementation
 
@@ -235,38 +236,66 @@ flowchart TB
     class VP,QG mark
 ```
 
-**Deployment, first draft.** Every component we run locally, with its AWS equivalent in italics; versions and the GCP and Azure equivalents are in §6.2. Lab 4 replaces this with the real cluster topology.
+**Deployment on Minikube (Lab 4).** The real topology: one namespace `courtcls` in a Minikube cluster (profile `courtcls`, Kubernetes 1.30, 6 GB). Manifests in `k8s/`, brought up by `make k8s-up`. The LLM stays outside the cluster, called over HTTP. The Docker Compose stack of Labs 2–3 (Airflow, MinIO, the warehouse) is not part of the cluster: it is the offline side, which produces the data version the cluster trains from.
 
 ```mermaid
 flowchart TB
-    DVC["DVC<br/>CLI in Airflow tasks and on the developer machine<br/><i>S3 remote</i>"]
-    subgraph HOST["Laptop: Docker Desktop (Labs 2–3) → Minikube (from Lab 4) · cloud: Amazon EKS"]
-        MINIO["MinIO<br/>raw · clean · features · DVC remote · MLflow artifacts<br/><i>Amazon S3</i>"]
-        PG["PostgreSQL<br/>clean.cases · features.case_features · Airflow, MLflow metadata<br/><i>Amazon RDS</i>"]
-        VEC["pgvector<br/>in PostgreSQL: rag.chunks, Lab 3<br/><i>OpenSearch Serverless</i>"]
-        AF["Airflow<br/>ingest_monthly · monitor_monthly (Lab 4)<br/><i>Amazon MWAA</i>"]
-        MLF["MLflow<br/>tracking + model registry<br/><i>SageMaker with MLflow</i>"]
-        API["category-api<br/>FastAPI + model<br/><i>pod on Amazon EKS</i>"]
-        REGY["Minikube's built-in registry<br/>container images<br/><i>Amazon ECR</i>"]
-        EV["Evidently<br/>drift reports<br/><i>SageMaker Model Monitor</i>"]
-        PROM["Prometheus, Grafana<br/>metrics, dashboards, alerts<br/><i>Amazon CloudWatch</i>"]
+    CLIENT["Client<br/>replay script · benchmark · clerk's system<br/>(kubectl port-forward)"]
+    subgraph MK["Minikube cluster · namespace courtcls"]
+        direction TB
+        subgraph SERVE["Serving"]
+            API["category-api<br/>Deployment + Service :8000<br/>readiness: model loaded · liveness: process up<br/>POST /v1/suggest · /v1/feedback · /metrics"]
+            RAG["rag-api<br/>Deployment + Service :8001<br/>readiness: embedder + index + API key<br/>POST /v1/ask · /metrics"]
+        end
+        subgraph REGISTRY["Registry"]
+            MLF["mlflow<br/>Deployment + Service :5000<br/>1 worker · artifacts on a volume<br/>alias champion / challenger"]
+            PG["postgres + pgvector<br/>Deployment + Service :5432<br/>MLflow backend · rag.chunks"]
+        end
+        subgraph MON["Monitoring"]
+            CJ["drift-monitor CronJob<br/>every 10 min · Evidently PSI"]
+            PGW["pushgateway :9091"]
+            PROM["prometheus :9090<br/>scrapes /metrics · alert rules"]
+            AM["alertmanager :9093"]
+            GRAF["grafana :3000<br/>dashboard"]
+            TRIG["retrain-trigger<br/>webhook → Job"]
+            RJ["retrain Job<br/>registers challenger"]
+        end
+        CFG[["ConfigMap courtcls-config: registry URL, alias, paths<br/>Secret courtcls-secrets: DB passwords, LLM key<br/>Secret alertmanager-config: Telegram"]]
+        PVC[("volume monitoring-data<br/>request log · labels · reports")]
     end
-    LLM["LLM via API (Lab 3): OpenAI gpt-6-luna<br/><i>Amazon Bedrock</i>"]
+    LLM["LLM API (OpenAI gpt-6-luna)<br/>outside the cluster"]
+    TG["ML engineer<br/>Telegram"]
+    IMG["Minikube's image store<br/>courtcls-category-api:&lt;commit&gt;<br/>courtcls-rag-api:&lt;commit&gt;"]
 
-    DVC -- "push / pull snapshots" --> MINIO
-    MINIO ~~~ AF
-    PG ~~~ MLF
-    VEC ~~~ EV
-    AF ~~~ API
-    MLF ~~~ REGY
-    API ~~~ PROM
-    API -. "answers (Lab 3)" .-> LLM
+    CLIENT -- "/v1/suggest" --> API
+    CLIENT -- "/v1/ask" --> RAG
+    API -- "load models:/…@champion" --> MLF
+    MLF --> PG
+    RAG -- "top-k chunks" --> PG
+    RAG -- HTTP --> LLM
+    API -- "every request" --> PVC
+    PVC --> CJ
+    CJ -- "reference window" --> MLF
+    CJ -- push --> PGW
+    PROM -- scrape --> PGW
+    PROM -- scrape --> API
+    PROM -- scrape --> RAG
+    PROM -- alerts --> AM
+    AM -- notify --> TG
+    AM -- webhook --> TRIG
+    TRIG -- "create Job" --> RJ
+    RJ -- "new version, alias challenger" --> MLF
+    GRAF --> PROM
+    IMG -. "image tag = commit" .-> API
+    IMG -.-> RAG
+    CFG -.-> API
+    CFG -.-> RAG
 
-    classDef svc fill:#e6f2fb,stroke:#1f4fa3,color:#0b2a66
     classDef model fill:#1f4fa3,stroke:#0b2a66,color:#ffffff
-    class MINIO,PG,VEC,AF,MLF,EV,PROM,REGY,DVC,LLM svc
-    class API model
+    class API,RAG model
 ```
+
+Cloud equivalents of each component are in §6.2.
 
 **Retrieval pipeline (Lab 3).** Ingestion on top, the query path below; one configuration (`RetrievalConfig` in `src/courtcls/config.py`) holds the chunk size, overlap, embedding model and top-k for both.
 
@@ -294,12 +323,12 @@ Local stack from the course reference table; the cloud columns name the managed 
 | Object storage, data lake (`raw`, `clean`, `features`, artifacts) | MinIO (`pgsty/silo`) | Amazon S3 | Cloud Storage | Blob Storage | Lab 2 |
 | Data versioning remote | DVC 3.67.1 + dvc-s3, remote on MinIO | S3 remote | GCS remote | Azure Blob remote | Lab 2 |
 | Warehouse (`clean.cases`, feature table `features.case_features`) | PostgreSQL 16 | Amazon RDS | Cloud SQL | Azure Database for PostgreSQL | Lab 2 |
-| Orchestrator (DAG `ingest_monthly`; `monitor_monthly` from Lab 4) | Apache Airflow 3.3.1, LocalExecutor | Amazon MWAA | Cloud Composer | Azure Data Factory | Lab 2 |
+| Orchestrator (DAG `ingest_monthly`; in the cluster, CronJobs) | Apache Airflow 3.3.1, LocalExecutor | Amazon MWAA | Cloud Composer | Azure Data Factory | Lab 2 |
 | Experiment tracking and model registry | MLflow 3.16.1 (PostgreSQL backend, MinIO artifacts) | SageMaker with MLflow | Vertex AI Experiments and Model Registry | Azure ML with MLflow | Lab 2 |
 | Vector store (past rulings, `rag.chunks`) | pgvector 0.8.7 | OpenSearch Serverless vector search | Vertex AI Vector Search | Azure AI Search | Lab 3 |
 | LLM inference (baseline, answers) | OpenAI API, `gpt-6-luna` (any OpenAI-compatible server) | Amazon Bedrock | Vertex AI generative AI | Azure OpenAI | Lab 3 |
 | Container registry | Minikube's built-in registry | Amazon ECR | Artifact Registry | Azure Container Registry | Lab 4 |
-| Kubernetes cluster (runs `category-api`) | Minikube 1.33.1 | Amazon EKS | GKE | AKS | Lab 4 |
+| Kubernetes cluster (`category-api`, `rag-api`, MLflow, monitoring) | Minikube 1.33.1 | Amazon EKS | GKE | AKS | Lab 4 |
 | Model service `category-api` (FastAPI + model) | Pod on Minikube | Pod on EKS | Pod on GKE | Pod on AKS | Lab 4 |
 | Model and data monitoring | Evidently | SageMaker Model Monitor | Vertex AI Model Monitoring | Azure ML model monitoring | Lab 4 |
 | Metrics store and dashboards | Prometheus, Grafana | Amazon CloudWatch | Cloud Monitoring | Azure Monitor | Lab 4 |
@@ -310,13 +339,15 @@ Where it runs: in Labs 2–3 these components run as containers on Docker Deskto
 
 **Lab 3 additions.** PostgreSQL runs `pgvector/pgvector:0.8.7-pg16-trixie`: PostgreSQL 16 with the extension, on the same Debian release (glibc 2.41) as the earlier `postgres:16` image, so the existing databases keep valid collations. `make index` enables the extension in `warehouse` as the superuser and writes the schema `rag`. Embeddings run on the host CPU (`rag` dependency group; CPU-only PyTorch on Linux). The LLM is the OpenAI API; the key is `OPENAI_API_KEY` in `.env`.
 
+**Lab 4 stack.** Minikube 1.33.1, profile `courtcls` (Kubernetes 1.30, docker driver, 6 GB, 4 CPUs), namespace `courtcls`, manifests in `k8s/`, brought up by `make k8s-up`. In the cluster: `category-api` and `rag-api` (images built inside Minikube's Docker daemon, tag = commit, `imagePullPolicy: Never`), MLflow 3.16.1 and PostgreSQL with pgvector (the serving registry and the index), the `drift-monitor` CronJob, Pushgateway, Prometheus, Alertmanager, Grafana, and `retrain-trigger` with the suspended CronJob `retrain` as the Job template. Secrets come from `.env` (`scripts/k8s/secrets.py`), never from git. Deployments roll (`RollingUpdate`); the three with a single-writer volume (PostgreSQL, MLflow, Prometheus) use `Recreate`. Every Service is `ClusterIP`, reached from the laptop with `kubectl port-forward` (`make k8s-forward`). The Lab 2 Compose stack (Airflow, MinIO) stays outside the cluster; the cluster's registry is filled from the same DVC data.
+
 Not used: a feature store. Every feature comes from the request, so the feature table in PostgreSQL is enough (§5.3, §7.1).
 
 Not needed: Kafka and Spark — the source publishes monthly, and peak load is ~10 requests/s.
 
 ### 6.3 Performance
 
-**Online for the consumer, batch for the replay.** The clerk waits for the suggestion while filling in the card, so `category-api` answers synchronously (p95 ≤ 300 ms; the p90 ruling is ~9,400 characters, and TF-IDF + logistic regression scores it in milliseconds). Batch scoring of a monthly batch (10k–56k cases, minutes on CPU) is used for the replay, backfills and monitoring. Throughput target: 10 requests/s on one replica (**Assumption:** confirmed by a load test in Lab 4). The 300 ms budget covers the suggestion only; the LLM answer (Lab 3) is a separate call with its own budget, p95 ≤ 5 s.
+**Online for the consumer, batch for the replay.** The clerk waits for the suggestion while filling in the card, so `category-api` answers synchronously (p95 ≤ 300 ms; the p90 ruling is ~9,400 characters, and TF-IDF + logistic regression scores it in milliseconds). Batch scoring of a monthly batch (10k–56k cases, minutes on CPU) is used for the replay, backfills and monitoring. Throughput target: 10 requests/s on one replica; measured in Lab 4: ~100 requests/s at p95 16–105 ms (§7.3). Real load is far lower: all first-instance administrative courts register ~1,300–2,400 cases per working day, about 4–5 requests per minute. The 300 ms budget covers the suggestion only; the LLM answer (Lab 3) is a separate call with its own budget, p95 ≤ 5 s.
 
 **Measured in Lab 3** (OpenAI API, 8 requests in parallel): LLM classification p50 1.15 s / p95 2.90 s per case (784 calls); retrieval (embedding the question on CPU + pgvector search) p50 0.009 s / p95 0.013 s; answer p50 1.52 s / p95 3.58 s (40 calls, 3,200-character chunks). The answer meets its 5 s budget; LLM classification could not meet the 300 ms suggestion budget, which is one more reason the trained model stays the classifier.
 
@@ -332,16 +363,22 @@ The register depersonalizes parties (`ОСОБА_1`, `АДРЕСА_1`), but judg
 
 ### 6.6 Monitoring and alarms
 
-| What | Metric | Fires when | Receiver |
-|---|---|---|---|
-| Service | p95 latency, error rate, fallback rate | p95 > 300 ms for 15 min; errors > 1%; fallback > 5% | ML engineer (Grafana alert → e-mail/Telegram) |
-| Prediction drift | PSI of predicted categories vs the trailing 3 months; mean top-1 confidence | PSI > 0.2 | ML engineer |
-| Input drift | Evidently text descriptors: length, out-of-vocabulary share, defendant-type mix, court mix | Drift detected on ≥ 2 descriptors | ML engineer |
-| Pipeline freshness | Newest event date in `cases`; snapshot checksum vs the previous run | Newest event older than 40 days, or the same snapshot read twice | ML engineer |
-| Batch volume | New cases this month vs the previous month | Change > 50% (March 2022 would have fired: 38k → 10k) | ML engineer |
-| Delayed accuracy | Macro-F1 and top-3 accuracy of month M−2 | Macro-F1 drops > 5 points vs the value at promotion → trigger `train_candidate` | ML engineer |
+**What is computed, and when.** `category-api` logs every request it answers: request id, timestamp, masked claim text, court, party type, claim length, out-of-vocabulary share, court region, top-3, top-1 probability, model version, latency, fallback flag (`courtcls.monitoring.logs`, volume `monitoring-data`). The CronJob `drift-monitor` runs **every 10 minutes**. Its current window is every request since the previous window, once there are at least **500** (fewer: the requests wait for the next run). Its reference window is the champion's training rows (3,765 cases), described by the same code at training time and stored with the run (`monitoring/reference.parquet`). Evidently computes the **PSI** of five columns: claim length, out-of-vocabulary share, party type, court region, predicted category. The job pushes the results to the Pushgateway, writes the HTML report and logs one MLflow run per window. Quality (macro-F1, top-1, top-3) is computed over the requests of the last 24 hours that already have a label. Both services expose `/metrics` (requests, latency histogram, errors, fallbacks, predictions per category, model version; tokens and cost for `rag-api`), scraped by Prometheus every 15 s.
 
-Every request logs: request id, timestamp, court, input length, out-of-vocabulary share, top-3 with probabilities, model version, latency, fallback flag.
+| Alert (Prometheus rule) | Metric | Fires when | Receiver |
+|---|---|---|---|
+| `InputDriftPartyType` | PSI of party type (defendant), current vs reference window | PSI > **0.2** (why: README, "Drift") | ML engineer on Telegram; also starts the retraining Job |
+| `InputDriftClaimLength` | PSI of claim length | PSI > 0.2 | ML engineer on Telegram (notify only) |
+| `InputDriftVocabulary` | PSI of the out-of-vocabulary share | PSI > 0.2 | ML engineer on Telegram (notify only) |
+| `RequestLogStale` | age of the newest logged request | > 72 h (a weekend, Friday evening to Monday morning, is ~63 h) | ML engineer on Telegram |
+| `DriftJobNotRunning` | time since the drift job last pushed | > 15 min for 15 min, or never | ML engineer on Telegram |
+| `CategoryApiDown` | `up` of category-api (not ready = not scraped) | 0 for 5 min | ML engineer on Telegram |
+| `CategoryApiSlow` | p95 latency of `/v1/suggest` | > 300 ms for 15 min | ML engineer on Telegram |
+| `CategoryApiErrors` | non-200 share of requests | > 1% for 10 min | ML engineer on Telegram |
+
+Only party type starts retraining: a new mix of defendants (more claims against social-protection offices and military units, as after February 2022) is a real change in the caseload that a model retrained on recent labels can learn. Longer claims or new words point first at the extraction or the source, so they notify the ML engineer without retraining. On 50 unshifted 500-row windows the party-type PSI never crossed 0.2, and 50 of 50 shifted windows did (`scripts/drift_threshold.py`). Court region and the predicted category are on the dashboard, not alerting: on held-out data without any shift, the PSI of the predicted category is already 0.18–0.25 (the category mix moves month to month, §5.2), so an alert on it, or on Evidently's share of drifted columns, would fire on every window. The freshness alarms watch the data, not the job: a job that succeeds on an empty log still trips `RequestLogStale`.
+
+Not built in the cluster: batch volume per monthly snapshot and the delayed accuracy of month M−2 against the value at promotion; they belong to the monthly pipeline (Airflow), which stays in Docker Compose.
 
 ### 6.7 Cost
 
@@ -364,6 +401,8 @@ Monthly estimate of the AWS column in **eu-central-1 (Frankfurt)**, the region c
 | AWS Secrets Manager | 4 secrets, $0.40 each | 1.60 |
 | Amazon ECR | 3 GB of images, $0.10/GB-month | 0.30 |
 | **Total, fully managed** | | **1,573.54** |
+
+**Measured in Lab 4 (serving).** The local cluster costs no money: 6 GB of memory and 4 CPUs of the laptop. `category-api` is a CPU pod (one replica, ~100 requests/s); the only per-request cost is `rag-api`'s LLM call, ~$0.0004 per question at the token counts above (Grafana shows its cumulative cost from `/metrics`). In the cloud the cluster maps to the EKS and EC2 lines above.
 
 Left out of the calculator estimate, each under $4: node disks (2 × 20 GB gp3, $3.81) and Titan text embeddings for retrieval (1.8M tokens, $0.36).
 
@@ -393,7 +432,7 @@ At the usage assumed above (3.6k answers a month), the answers cost about $2 a m
 | State Judicial Administration (ДСА) via data.gov.ua | Upstream data owner | Yearly archives, tab-separated UTF-8, schema in `readme_<year>.pdf`, monthly refresh, **no SLA**. The snapshot used is pinned by its sha256 (`data/raw/edrsr_<year>.json`); `validate` checks the batch schema and fails the run on any change (§6.9). |
 | ЄДРСР file server (od.reyestr.court.gov.ua) | Upstream of the ruling texts | One RTF (cp1251) per `doc_url`; downloaded at most 4 at a time with 0.3 s pauses and cached; a text the server no longer serves is replaced by a spare from the same month's draw. |
 | `ingest_monthly` → training (internal) | Producer and consumer of the feature table | `features.case_features`: one row per case and `feature_version`, columns fixed in `courtcls.data.warehouse`. Training reads one `feature_version` and refuses rows that mix `data_version`s. A new feature or a change in its code means a new `feature_version`. |
-| Court case-management system | Downstream consumer (hypothetical) | `POST /v1/suggest` `{claim_text, court_code, defendant}` → `{top3: [{category_code, name, probability}], model_version, fallback}`; p95 ≤ 300 ms; advisory only. The clerk's final choice comes back through `POST /v1/feedback`. |
+| Court case-management system | Downstream consumer (hypothetical) | `POST /v1/suggest` `{claim_text, court_code, request_id?}` → `{request_id, top3: [{category_code, name, probability}], model_version, fallback}`; the party type is read from the claim text, as in training, so the defendant's name is not a separate field. p95 ≤ 300 ms; advisory only. The clerk's final choice comes back through `POST /v1/feedback` `{request_id, category_code}`. Implemented in Lab 4 (`courtcls.serving.category_api`). |
 | OpenAI API | Upstream LLM provider (Lab 3) | `POST /v1/chat/completions` (OpenAI-compatible: a vLLM server or another provider is a change of `base_url` and `model` in `LLMConfig`); key in `.env`; no SLA for this project. The model can change behind its name: rerunning `make llm-baseline` and comparing its metric with the logged run detects it. |
 
 ### 6.9 Risks and uncertainties
@@ -408,6 +447,10 @@ At the usage assumed above (3.6k answers a month), the answers cost about $2 a m
 | Silent schema change in `documents.csv` | Schema check in the quality gate fails the run before anything downstream changes. |
 | Load on the court server while downloading texts | Sample 2,000 cases per month, ≤ 3 requests/s, cache every file in MinIO. |
 | The filing date is in only 32% of rulings | Fall back to the first-ruling date (median 5 days later) and document the bias in §5.2. |
+| Training on the judge's restatement, serving on claims: the drift job's reference is the training rows | The reference is versioned with the model; in shadow mode, rebuild it from the first weeks of real requests and keep the training reference for comparison. |
+| A drift alert retrains on the drifted window, including broken inputs | The candidate gets alias `challenger` only; promotion is a human decision after the comparison on the same test set (§5.5). |
+| The registry's database or volume is lost in the cluster | Both are volumes of a local cluster; `make k8s-up` retrains and re-registers from the DVC data if the champion is missing. In the cloud: RDS backups and S3 versioning. |
+| Minikube and the LLM compete for laptop memory | The LLM is an API, so the cluster needs only 6 GB; rag-api's embedding model takes ~0.6 GB of it (§6.7). |
 
 ## 7. Appendix
 
@@ -460,11 +503,20 @@ Small chunks separate the case description from the court's decision at the end 
 
 ### 7.3 Performance benchmarks
 
-_Placeholder — filled in Lab 4._
+Lab 4, `uv run python scripts/benchmark.py --rag 20`, through `kubectl port-forward`, one replica each, 2026-12-17 (`docs/evidence/benchmark.txt`):
+
+| Service | Load | p50 | p95 | max | Throughput |
+|---|---|---|---|---|---|
+| `category-api` `/v1/suggest` | 300 held-out claims, concurrency 1 | 10 ms | 16 ms | 21 ms | 91.6 requests/s |
+| `category-api` `/v1/suggest` | concurrency 4 | 35 ms | 48 ms | 58 ms | 109.7 requests/s |
+| `category-api` `/v1/suggest` | concurrency 8 | 79 ms | 105 ms | 149 ms | 99.3 requests/s |
+| `rag-api` `/v1/ask` | 20 questions, one at a time | 2,376 ms | 4,223 ms | 5,912 ms | |
+
+Both meet their budgets (§6.3): 300 ms for the suggestion, 5 s for an answer; the answer time is the LLM API's.
 
 ### 7.4 Milestones
 
 - **Lab 2:** the Airflow DAG `ingest_monthly` loads each monthly batch of the DVC-versioned sample into the warehouse behind a quality gate; `make train` trains the baseline and the TF-IDF model, tracked and registered in MLflow with data version and commit, and `make reproduce` rebuilds a registered version.
 - **Lab 3:** the LLM does the model's task zero-shot as a second baseline (macro-F1 0.454 vs 0.611), and a retrieval component over 400 past rulings in pgvector answers questions about earlier cases with cited rulings, evaluated on 40 questions (hit rate, MRR, judge and grounded scores), with versioned prompts and per-run cost and latency.
-- **Lab 4:** `category-api` runs on Minikube and computes its features from the request; Evidently, Prometheus and Grafana watch the 2022 replay, and the March 2022 shift (replayed as it happened, or injected on demand) reaches the ML engineer as an alert.
+- **Lab 4:** `category-api` and `rag-api` run on Minikube next to their own MLflow, with health contracts and images tagged by commit; `make k8s-up` brings everything up. A drift CronJob (Evidently PSI), Prometheus and Grafana watch replayed held-out traffic; an injected party-type shift (the mix seen after February 2022) reaches the ML engineer on Telegram and starts a retraining Job that registers a `challenger`.
 - **Lab 5:** an agent for the clerk takes a claim, calls `category-api` and the explanation service, finds similar past cases and drafts the registration card, with traces and a ten-task evaluation.

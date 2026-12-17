@@ -1,0 +1,15 @@
+$ make promote VERSION=2
+ua-court-classifier@champion: version 1 -> 2
+image before: courtcls-category-api:e5c83ea85254-dirty
+deployment.apps/category-api restarted
+deployment "category-api" successfully rolled out
+image after:  courtcls-category-api:e5c83ea85254-dirty
+prediction endpoint reports model_version 2
+
+$ make promote VERSION=1   # rollback: the same alias move
+ua-court-classifier@champion: version 2 -> 1
+image before: courtcls-category-api:e5c83ea85254-dirty
+deployment.apps/category-api restarted
+deployment "category-api" successfully rolled out
+image after:  courtcls-category-api:e5c83ea85254-dirty
+prediction endpoint reports model_version 1

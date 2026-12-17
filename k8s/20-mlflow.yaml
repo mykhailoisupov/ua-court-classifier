@@ -1,0 +1,64 @@
+# MLflow tracking server and model registry, reachable in the cluster as http://mlflow:5000.
+# One worker (the default starts several, ~2 GB); no job execution (MLflow 3 otherwise starts
+# seven background job processes, ~1.5 GB, for features this project does not use);
+# --allowed-hosts "*" because MLflow 3 otherwise refuses requests whose Host is not localhost,
+# such as mlflow:5000 from the pods.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: mlflow-artifacts, namespace: courtcls}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mlflow, namespace: courtcls, labels: {app: mlflow}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: mlflow}}
+  template:
+    metadata: {labels: {app: mlflow}}
+    spec:
+      containers:
+        - name: mlflow
+          image: courtcls-mlflow:3.16.1
+          imagePullPolicy: Never
+          env:
+            - {name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION, value: "false"}
+            - name: APP_DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: courtcls-secrets, key: APP_DB_PASSWORD}}
+          args:
+            - mlflow
+            - server
+            - --host=0.0.0.0
+            - --port=5000
+            - --workers=1
+            - --backend-store-uri=postgresql://mlflow:$(APP_DB_PASSWORD)@postgres:5432/mlflow
+            - --artifacts-destination=/mlartifacts
+            - --serve-artifacts
+            - --allowed-hosts=*
+          ports: [{containerPort: 5000}]
+          readinessProbe:
+            httpGet: {path: /health, port: 5000}
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /health, port: 5000}
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests: {memory: 384Mi, cpu: 100m}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: artifacts, mountPath: /mlartifacts}
+      volumes:
+        - name: artifacts
+          persistentVolumeClaim: {claimName: mlflow-artifacts}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mlflow, namespace: courtcls}
+spec:
+  selector: {app: mlflow}
+  ports: [{port: 5000, targetPort: 5000}]

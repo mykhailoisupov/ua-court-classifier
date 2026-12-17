@@ -1,0 +1,43 @@
+# rag-api: retrieval over past rulings + the LLM API over HTTP; no language model in the cluster.
+# Ready once the embedding model is loaded, the index exists and the API key is set.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rag-api, namespace: courtcls, labels: {app: rag-api}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: rag-api}}
+  template:
+    metadata: {labels: {app: rag-api}}
+    spec:
+      containers:
+        - name: rag-api
+          image: courtcls-rag-api:${TAG}
+          imagePullPolicy: Never
+          envFrom: [{configMapRef: {name: courtcls-config}}]
+          env:
+            - name: APP_DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: courtcls-secrets, key: APP_DB_PASSWORD}}
+            - name: WAREHOUSE_URL
+              value: postgresql+psycopg2://warehouse:$(APP_DB_PASSWORD)@postgres:5432/warehouse
+            - name: OPENAI_API_KEY
+              valueFrom: {secretKeyRef: {name: courtcls-secrets, key: OPENAI_API_KEY}}
+          ports: [{containerPort: 8001}]
+          readinessProbe:
+            httpGet: {path: /health/ready, port: 8001}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /health/live, port: 8001}
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {memory: 640Mi, cpu: 100m}
+            limits: {memory: 1536Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: rag-api, namespace: courtcls, labels: {app: rag-api}}
+spec:
+  selector: {app: rag-api}
+  ports: [{name: http, port: 8001, targetPort: 8001}]

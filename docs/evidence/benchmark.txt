@@ -1,0 +1,5 @@
+category-api /v1/suggest, 300 held-out claims (median 2142 chars, p90 5500)
+  concurrency 1: p50 10 ms, p95 16 ms, max 21 ms, 91.6 requests/s
+  concurrency 4: p50 35 ms, p95 48 ms, max 58 ms, 109.7 requests/s
+  concurrency 8: p50 79 ms, p95 105 ms, max 149 ms, 99.3 requests/s
+rag-api /v1/ask, 20 questions one at a time: p50 2376 ms, p95 4223 ms, max 5912 ms

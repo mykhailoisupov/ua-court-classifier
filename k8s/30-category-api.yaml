@@ -1,0 +1,43 @@
+# category-api: the model service. The image carries the code only; the model comes from the
+# registry by name and alias (MODEL_ALIAS in courtcls-config). Readiness = the model is loaded:
+# without it the pod gets no traffic. Liveness = the process answers.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: category-api, namespace: courtcls, labels: {app: category-api}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: category-api}}
+  template:
+    metadata: {labels: {app: category-api}}
+    spec:
+      securityContext: {runAsUser: 1000, fsGroup: 1000}
+      containers:
+        - name: category-api
+          image: courtcls-category-api:${TAG}
+          imagePullPolicy: Never
+          envFrom: [{configMapRef: {name: courtcls-config}}]
+          ports: [{containerPort: 8000}]
+          readinessProbe:
+            httpGet: {path: /health/ready, port: 8000}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /health/live, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {memory: 384Mi, cpu: 100m}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: monitoring, mountPath: /data}
+      volumes:
+        - name: monitoring
+          persistentVolumeClaim: {claimName: monitoring-data}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: category-api, namespace: courtcls, labels: {app: category-api}}
+spec:
+  selector: {app: category-api}
+  ports: [{name: http, port: 8000, targetPort: 8000}]

@@ -12,6 +12,7 @@ checkout of the registered commit.
 import argparse
 import json
 import subprocess
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
@@ -21,7 +22,11 @@ from mlflow.tracking import MlflowClient
 
 from courtcls.config import CHAMPION, EXPERIMENT, MODEL_NAME, SAMPLE_DIR, TrainConfig
 from courtcls.data import pipeline, warehouse
+from courtcls.monitoring import descriptors
 from courtcls.training import model
+
+# What monitoring and retraining read back from a registered version's run (artifacts/monitoring)
+DATASET_COLUMNS = ["doc_id", "event_date", "category_code", "y"]
 
 
 def git_commit() -> tuple[str, bool]:
@@ -76,11 +81,23 @@ def flatten(cfg: dict, prefix: str = "") -> dict[str, str]:
     return out
 
 
+def log_monitoring_data(clf, sets: dict[str, pd.DataFrame], x_cols: list[str]) -> None:
+    """The reference window of the drift job (descriptors of the training rows, with the model's
+    answers) and the three sets, which retraining on an alert starts from."""
+    with tempfile.TemporaryDirectory() as tmp:
+        descriptors.describe(clf, sets["train"][x_cols]).to_parquet(f"{tmp}/reference.parquet")
+        for name, df in sets.items():
+            df[[*DATASET_COLUMNS, *x_cols]].to_parquet(f"{tmp}/{name}.parquet")
+        mlflow.log_artifacts(tmp, "monitoring")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--source", choices=["warehouse", "files"], default="warehouse")
     ap.add_argument("--data-dir", type=Path, default=SAMPLE_DIR)
-    ap.add_argument("--register", action="store_true", help="register the model, alias champion")
+    ap.add_argument("--register", action="store_true", help="register the model")
+    ap.add_argument("--alias", default=CHAMPION,
+                    help='alias the registered version gets ("" for none: promote it later)')
     ap.add_argument("--reproduces", default="", help="model version this run reproduces")
     ap.add_argument("--out", type=Path, help="write the run id and metrics as JSON")
     args = ap.parse_args()
@@ -128,6 +145,7 @@ def main() -> None:
 
         # 5. Save the model with the run; optionally register it and point the champion alias at it.
         mlflow.log_dict({"classes": classes, "rule_table": table}, "classes_and_rule.json")
+        log_monitoring_data(clf, sets, x_cols)
         info = mlflow.sklearn.log_model(clf, name="model",
                                         input_example=sets["test"][x_cols].head(2))
         result = {"run_id": run.info.run_id, "data_version": data_version, "git_commit": commit,
@@ -138,7 +156,8 @@ def main() -> None:
             for key, value in (("data_version", data_version), ("git_commit", commit),
                                ("run_id", run.info.run_id)):
                 client.set_model_version_tag(MODEL_NAME, mv.version, key, value)
-            client.set_registered_model_alias(MODEL_NAME, CHAMPION, mv.version)
+            if args.alias:
+                client.set_registered_model_alias(MODEL_NAME, args.alias, mv.version)
             result["model_version"] = mv.version
 
     for k in sorted(metrics):

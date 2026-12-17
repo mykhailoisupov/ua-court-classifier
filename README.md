@@ -53,7 +53,7 @@ flowchart LR
 | ⑤ Monitor | Every request and every confirmed label is logged. A CronJob computes drift (PSI) and pushes it to Prometheus. An alert reaches the engineer on Telegram and starts a retrain Job, which registers a `challenger`. A person promotes it | Evidently, Prometheus, Alertmanager, Grafana | [Drift](#drift), [Monitoring](#monitoring-drift-and-the-alert) |
 
 **What the project shows**
-- **Reproducibility end to end.** Each registered model carries its data version, commit and parameters, and one command rebuilds it.
+- **Reproducibility end to end.** Each registered model carries its data version, commit and parameters, and one command rebuilds it. A fresh clone fetches the data from a public, checksum-verified copy and runs the whole pipeline; this was tested on an empty stack.
 - **A closed loop with a person in it.** Drift starts the retraining, but only a person promotes the new model. The clerk's confirmations become the labels the next model trains on.
 - **Operations, not only a model:**
   - health contracts and rollouts on Kubernetes;
@@ -116,7 +116,7 @@ Requires [uv](https://docs.astral.sh/uv/), GNU `make` and Docker Desktop with at
 make setup        # pinned Python environment (uv.lock) + pre-commit hook
 make lint         # ruff; CI runs it and make test on every push
 make up           # MinIO, PostgreSQL, Airflow, MLflow; creates .env from .env.example on first run
-make data         # dvc pull: the raw sample from the MinIO remote, verified against data/raw/sample.dvc
+make data         # the raw sample: dvc pull from MinIO, or on a fresh machine the public copy (GitHub release)
 make ingest-all   # run the pipeline for all 14 months (~7 min)
 make train        # baseline + model, logged to MLflow, registered with alias champion (~4 min)
 make reproduce    # rebuild the champion from its data version and commit, compare the metric
@@ -157,7 +157,7 @@ One month at a time: `make ingest MONTH=2021-06`, then `make counts MONTH=2021-0
 | | |
 |---|---|
 | Remote type | S3-compatible: MinIO in this repository's Docker Compose, bucket `dvc`, endpoint `http://localhost:9000` (`.dvc/config`, committed). Credentials come from `.env`, never committed |
-| Retrieve | `make up && make data` (runs `uv run dvc pull data/raw/sample.dvc`, then `dvc status`) |
+| Retrieve | `make up && make data` ([`scripts/fetch_data.py`](scripts/fetch_data.py)): `dvc pull` from MinIO; on a fresh machine, whose MinIO is empty, it downloads the public copy from the release [`data-sample-v1`](https://github.com/mykhailoisupov/ua-court-classifier/releases/tag/data-sample-v1) instead. It checks the DVC manifest against the data version, checks every file against the manifest, then pushes to MinIO, so `make reproduce` can pull it too. Then `dvc status` |
 | Checksum | DVC hash `10f33f94dde1a55299d4382cc4e420ce.dir`: 14 files, 21,311,230 bytes (`data/raw/sample.dvc`) |
 
 The DVC hash is the **data version identifier**. It is written to every clean row, every feature row and every MLflow run as `data_version`. The `validate` task also checks each batch file's md5 against the DVC manifest.
@@ -184,7 +184,7 @@ After cleaning: **6,984 cases** (497–500 per month), 260 courts, masked claim 
 | `transform` | RTF → text → claim section (after «встановив», before «ухвалив/постановив») → masking; filing date, event date, party type | — |
 | `load` | writes the batch to `clean.cases` | — |
 | `quality_check` | the quality gate on the loaded batch | see below |
-| `build_features` | writes the batch to `features.case_features` with `feature_version` `v1` | — |
+| `build_features` | writes the batch to `features.case_features` with its `feature_version` (DAG parameter, default `v2`; see [Feature versions](#feature-versions)) | — |
 
 ### Batch and data interval
 
@@ -234,6 +234,20 @@ Successful run: ![all tasks green](docs/img/airflow-run-success.png)
 | `category_code` | the label (register metadata) | — (the clerk's choice, logged as feedback) |
 | `event_date`, `available_date`, `batch_month`, `data_version`, `feature_version` | split and lineage columns | — |
 
+### Feature versions
+
+The text rules that build `claim_text` and `event_date` are versioned in [`courtcls/data/text.py`](src/courtcls/data/text.py). A model records its version in the run tag `feature_version`. `category-api` reads that tag when it loads the champion and masks each request with the same rules, so an older model is never served text it was not trained on.
+
+| Version | Rules | Used by |
+|---|---|---|
+| `v1` | the first rules, kept unchanged | registered versions 1 and 2, the retrieval corpus (its index and evaluation were built on it) |
+| `v2` (default) | three faults fixed; on the 7,000 rulings they change 460 claim texts and 51 event dates. The train and test sets keep the same cases; 2 validation cases move | registered version 3 and every new training run |
+
+The three faults v2 fixes, all found by the unit tests on real rulings:
+- **The claim section ran into the operative part.** The heading pattern allows spaces between letters, so it also matched an ordinary "постанови в" inside the claim and cut 166 claims early. It also missed the feminine "УХВАЛИЛА:" of a judge or panel, so 269 claims kept the court's whole decision, which the clerk cannot have at registration. v2 ends the claim only at an operative heading followed by a colon, in either gender.
+- **A short header gave the ruling's own date as the filing date** (66 rulings): v2 skips a date equal to the ruling date that stands before the claim heading.
+- **Case numbers with a four-digit year** (`640/12345/2021`) were not masked. v2 masks them, but only for years 19xx/20xx, so other identifiers stay.
+
 ## Model
 
 **Task.** Single-label classification of the claim into 21 classes: the 20 most frequent categories of the training period plus "other". The 20 cover 81.7% of training cases; "other" is 18.3% of train, 13.3% of validation, 9.7% of test. The largest class, 40149 (claims of persons discharged from public service), is 16.7% of training cases; the smallest of the 20 has 37. The output is a probability per class; the top 3 are shown to the clerk.
@@ -280,6 +294,8 @@ Where the code is:
 | Logistic regression | validation | **0.621** | **0.754** | **0.933** |
 | Rule baseline | test | 0.152 | 0.399 | 0.821 |
 | Logistic regression | test | **0.611** | **0.726** | **0.926** |
+
+With the v2 text rules ([Feature versions](#feature-versions)) the same model is registered as version 3 (run `fde8f5edcdce4effb2dbb85673f3fd00`, commit `d8eb2d9`, clean tree): test macro-F1 0.613, top-1 0.726, top-3 0.925, validation macro-F1 0.619. The fixes are about correctness, so the scores barely move. Version 3 has no alias: promoting it is a person's decision (`make promote VERSION=3`).
 
 The model beats the rule on every metric. The rule's top-3 accuracy is fairly high because a few party types cover most cases (pension fund alone is 37%); its macro-F1 is low because, with three guesses per party type, most of the 21 classes are never its top-1 answer.
 
@@ -827,7 +843,7 @@ registered model_test_macro_f1 0.6106  reproduced 0.6106  |diff| 0.0000  toleran
 reproduced within tolerance
 ```
 
-Version 1 carries `git_dirty=true`: when it was trained, the working tree had an uncommitted change to `README.md` only. The code and data it names are exactly commit `b24b33d` and `10f33f94…dir`, which the reproduction above confirms.
+Version 1 carries `git_dirty=true`: when it was trained, the working tree had an uncommitted change to `README.md` only. The code and data it names are exactly commit `b24b33d` and `10f33f94…dir`, which the reproduction above confirms. Version 3 was trained from a clean tree. The same steps were also run from a fresh clone, on a new Compose stack with an empty MinIO: `make data` downloaded the public copy, then all 14 months went through the DAG. Training registered test macro-F1 0.6134, and `make reproduce` gave a difference of 0.0000.
 
 ## Services and where to look
 
@@ -863,6 +879,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | `src/courtcls/serving/agent_api.py`, `static/console.html` | the agent as a service and the clerk's console |
 | `prompts/agent_system.txt`, `data/eval/agent_tasks.jsonl` | the agent's instructions; its evaluation set (14 tasks with pass criteria) |
 | `tests/` | unit tests (`make test`): text processing, pipeline, model, LLM client, monitoring, the services and the agent with a scripted LLM; offline, run by CI |
+| `scripts/fetch_data.py` | `make data`: the raw sample from DVC, or from the public release copy, checked against the DVC hash |
 | `scripts/benchmark.py`, `scripts/drift_threshold.py` | the latency benchmark; the false-alarm and detection rates behind the 0.2 threshold |
 | `docs/evidence/` | command outputs quoted in this README |
 | `docker-compose.yml`, `docker/` | the local stack (Labs 2–3) and the Dockerfiles of the two services and MLflow |
@@ -870,7 +887,6 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 
 ## Known limitations
 
-- The DVC remote is the MinIO of this Compose stack, so a fresh machine starts with an empty bucket: `make data` retrieves the data once the sample has been pushed to that machine's MinIO (`make data-push` on a machine that has it).
 - Training reads labels from the register; real claims would differ in style from a judge's restatement (training–serving skew, `docs/design.md` §6.9).
 - The retrieval corpus is 400 first rulings, mostly procedural (proceedings opened, claim left without motion), so many answers repeat; the judge cannot tell a right answer from a right-sounding one taken from a similar case, hence `grounded_answer_score`.
 - The evaluation set has 40 questions written by an LLM; a difference of one or two questions (0.025–0.05) between runs is within noise, and API answers vary slightly even at temperature 0.
@@ -881,7 +897,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 - Images are built inside Minikube and not pushed to a registry; there is no automatic deployment from CI.
 - The agent's evaluation set is 14 tasks: 100% on three passes says the bounds hold on these tasks, not that it is right on every claim. Its category is only as good as the model behind `predict` (macro-F1 0.61), and its retrieval answers inherit the procedural corpus of Lab 3.
 - The agent's `predict` calls are logged by `category-api` like any request, but the drift monitor leaves out request ids `agent-…`: evaluation passes repeat the same claims, which would shift the window. The cost is that the monitor does not see real clerk tasks that go through the agent either; the console's direct suggestions (`console-…`) are monitored.
-- Text preprocessing has three known edge cases, found by the unit tests and left as they are because changing them changes the features of the registered model (fix them with a new `feature_version` and a retrain): `filing_date` can take the ruling's own date when the header is short (`courtcls/data/text.py`); case numbers with a four-digit year (`640/12345/2021`) are not masked; `claim_section` stops at an inline "ухвалив"/"постановив", not only at the heading.
+- The champion is still version 1, trained on the v1 text rules; version 3 (v2 rules) waits for promotion. The retrieval corpus stays on v1 until its index and its evaluation are rebuilt together.
 
 ## Maturity scorecard
 
@@ -889,7 +905,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 |---|---|---|
 | Repository reproducible from a clean clone | CI is green; `make setup` and `make lint` succeed on a fresh clone | Lab 1 |
 | Design document exists and is current | [`docs/design.md`](docs/design.md) follows the template, every section filled or marked as an assumption | Lab 1 |
-| Data versioned | `make up && make data` pulls `data/raw/sample` from the MinIO remote; checksum `10f33f94dde1a55299d4382cc4e420ce.dir` ([Data](#data)) | Lab 2 |
+| Data versioned | `make up && make data` pulls `data/raw/sample` from the MinIO remote, or on a fresh machine downloads the public copy from the GitHub release; either way it is checked against checksum `10f33f94dde1a55299d4382cc4e420ce.dir` ([Data](#data)) | Lab 2 |
 | Pipeline idempotent | June 2021 run twice: 499 / 499 rows in both tables ([Idempotency](#idempotency)) | Lab 2 |
 | Quality gate present | the broken June batch fails `quality_check`, screenshot of the red task ([Quality gate](#quality-gate)) | Lab 2 |
 | Experiments tracked | every run in MLflow has parameters, metrics, `data_version` and `git_commit` ([Tracking](#tracking-registry-and-lineage)) | Lab 2 |

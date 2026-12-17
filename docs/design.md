@@ -135,7 +135,7 @@ Single-label multi-class **text classification**: given the claim text at regist
 | *dropped in Lab 2:* `region`, `court_category_prior_90d` | — | `region` adds nothing over `court_code`; the prior needs a windowed aggregate and an online store (Feast), not worth it for one feature (§7.1) |
 | *excluded:* judge, procedure type, later documents | — | Not available at registration; the judge also leaks the label |
 
-Every feature comes from the request itself, so serving needs no lookup. The feature table `features.case_features` (`feature_version` = `v1`) holds them with the label `category_code` and the `data_version` of the batch.
+Every feature comes from the request itself, so serving needs no lookup. The feature table `features.case_features` (`feature_version` `v1`, then `v2` with three text fixes; README, Feature versions) holds them with the label `category_code` and the `data_version` of the batch.
 
 ### 5.4 Experimentation and validation
 
@@ -206,7 +206,7 @@ flowchart TB
     end
     QG(("quality<br/>gate<br/>quality_check"))
     subgraph L3["3 · Feature table: PostgreSQL"]
-        OFF["offline<br/>features.case_features<br/>feature_version v1"]
+        OFF["offline<br/>features.case_features<br/>feature_version v1, v2"]
         ON["online: not needed<br/>features from the request<br/>same courtcls.data.text code"]
     end
     subgraph L4["4 · Training pipeline"]

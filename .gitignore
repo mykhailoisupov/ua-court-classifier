@@ -7,11 +7,11 @@ __pycache__/
 # Data never goes into git. The sample is versioned with DVC: only its pointer
 # data/raw/sample.dvc is committed; the files live in the DVC remote (MinIO). The exception is
 # the small retrieval evaluation set (data/eval/), which every evaluation run must rerun.
-/data/*
-!/data/raw/
-/data/raw/*
+# The folders themselves stay visible, so DVC finds data/raw/sample.dvc when it walks the repo.
+/data/**
+!/data/**/
 !/data/raw/sample.dvc
-!/data/eval/
+!/data/eval/**
 *.zip
 *.rtf
 

@@ -114,3 +114,11 @@ def test_no_fallback_left_means_503_not_a_crash(api, client):
     load(api, BrokenModel(), rule_table={}, overall=[])
     reply = client.post("/v1/suggest", json=CLAIM)
     assert reply.status_code == 503 and "no rule baseline" in reply.json()["detail"]
+
+
+def test_the_claim_is_masked_with_the_text_rules_of_the_loaded_model(api, monkeypatch):
+    claim = api.Claim(claim_text="позов у справі № 640/12345/2021", court_code="2670")
+    monkeypatch.setattr(api.STATE, "feature_version", "v1")
+    assert api.features(claim).claim_text[0] == "позов у справі № 640/12345/2021"
+    monkeypatch.setattr(api.STATE, "feature_version", "v2")
+    assert api.features(claim).claim_text[0] == "позов у справі № [CASE]"

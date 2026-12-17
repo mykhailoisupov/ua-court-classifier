@@ -45,7 +45,7 @@ def features_from_files(repo: Path, data_dir: Path, feature_version: str) -> pd.
         month = file.stem.split("=", 1)[1]
         raw = pipeline.extract(data_dir, month)
         pipeline.validate(raw, month, file, manifest)
-        clean, _ = pipeline.transform(raw, month, version)
+        clean, _ = pipeline.transform(raw, month, version, feature_version)
         pipeline.quality_check(clean, month)
         parts.append(pipeline.build_features(clean, feature_version))
     return pd.concat(parts).sort_values("doc_id", ignore_index=True)

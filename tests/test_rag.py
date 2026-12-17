@@ -41,6 +41,13 @@ def test_index_key_depends_on_what_changes_the_chunks():
     assert len(others) == 4 and base not in others
 
 
+def test_v1_index_keys_did_not_change_when_the_feature_version_field_came():
+    # The key the stored index of the real sample was built under (README, Rebuilding the index)
+    real = "10f33f94dde1a55299d4382cc4e420ce.dir"
+    assert rag.index_key(RetrievalConfig(), real) == "af78c5af3118"
+    assert rag.index_key(RetrievalConfig(feature_version="v2"), real) != "af78c5af3118"
+
+
 def test_rag_api_is_not_ready_before_loading():
     pytest.importorskip("fastapi", reason="needs the serve dependency group")
     from fastapi.testclient import TestClient

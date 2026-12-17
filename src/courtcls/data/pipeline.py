@@ -72,14 +72,16 @@ def validate(raw: pd.DataFrame, month: str, file: Path, manifest: dict[str, str]
     return {"rows": len(raw), "month": month}
 
 
-def transform(raw: pd.DataFrame, month: str, version: str) -> tuple[pd.DataFrame, dict]:
-    """Raw rulings -> clean rows: masked claim section, dates, defendant type."""
+def transform(raw: pd.DataFrame, month: str, version: str,
+              feature_version: str = FEATURE_VERSION) -> tuple[pd.DataFrame, dict]:
+    """Raw rulings -> clean rows: masked claim section, dates, defendant type, computed with the
+    text rules of `feature_version` (see courtcls.data.text)."""
     rows = []
     for r in raw.itertuples():
         full = text.rtf_to_text(r.rtf)
         ruled = pd.Timestamp(r.adjudication_date).date()
-        filed = text.filing_date(full, ruled)
-        claim = text.mask(text.claim_section(full))
+        filed = text.filing_date(full, ruled, feature_version)
+        claim = text.mask(text.claim_section(full, feature_version), feature_version)
         rows.append({
             "doc_id": str(r.doc_id),
             "cause_num": r.cause_num,

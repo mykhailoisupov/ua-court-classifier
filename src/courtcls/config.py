@@ -17,7 +17,7 @@ CHAMPION = "champion"                   # alias of the version in use; serving l
 # Data
 DVC_FILE = Path("data/raw/sample.dvc")  # holds the data version (the DVC hash of data/raw/sample)
 SAMPLE_DIR = Path("data/raw/sample")    # one parquet file per month
-FEATURE_VERSION = "v1"                  # rows of features.case_features to write and to train on
+FEATURE_VERSION = "v2"                  # text rules the pipeline and new models use (data/text.py)
 
 
 @dataclass
@@ -127,6 +127,7 @@ class RetrievalConfig:      # rag: corpus -> chunks -> embeddings -> pgvector ->
     passage_prefix: str = "passage: "
     top_k: int = 5
     seed: int = 20261103
+    feature_version: str = "v1"     # text rules of the corpus; the index was evaluated on v1
 
 
 @dataclass

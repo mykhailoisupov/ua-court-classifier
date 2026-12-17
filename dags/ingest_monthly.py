@@ -74,9 +74,9 @@ def ingest_monthly():
 
     @task
     def transform(stage: str, version: str) -> dict:
-        month, _, _ = _batch()
+        month, _, params = _batch()
         raw = pd.read_parquet(Path(stage) / "raw.parquet")
-        clean, stats = pipeline.transform(raw, month, version)
+        clean, stats = pipeline.transform(raw, month, version, params["feature_version"])
         clean.to_parquet(Path(stage) / "clean.parquet", index=False)
         print(f"transform {month}: {stats}")
         return stats

@@ -52,7 +52,8 @@ def heldout(data_dir: Path = SAMPLE_DIR) -> pd.DataFrame:
         month = file.stem.split("=", 1)[1]
         if month < first:
             continue
-        clean, _ = pipeline.transform(pipeline.extract(data_dir, month), month, version)
+        clean, _ = pipeline.transform(pipeline.extract(data_dir, month), month, version,
+                                      cfg.feature_version)
         parts.append(pipeline.build_features(clean, cfg.feature_version))
     sets = split(pd.concat(parts, ignore_index=True), cfg)
     out = pd.concat([sets["val"], sets["test"]], ignore_index=True)

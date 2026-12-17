@@ -65,6 +65,8 @@ def apply_overrides(cfg: RetrievalConfig, args: argparse.Namespace) -> Retrieval
 def index_key(cfg: RetrievalConfig, data_version: str) -> str:
     """Hash of everything that changes the stored chunks; top_k only changes the query."""
     params = {k: v for k, v in asdict(cfg).items() if k != "top_k"}
+    if params["feature_version"] == "v1":   # v1 indexes were built before the field existed
+        del params["feature_version"]
     blob = json.dumps({**params, "data_version": data_version}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:12]
 
@@ -74,9 +76,12 @@ def corpus(cfg: RetrievalConfig, data_dir: Path = SAMPLE_DIR,
     """(doc_id, text) of the sampled training-period rulings, and the data version."""
     train_cfg = TrainConfig()
     if source == "warehouse":
-        feats = warehouse.read_features(warehouse.engine(), train_cfg.feature_version)
+        feats = warehouse.read_features(warehouse.engine(), cfg.feature_version)
     else:
-        feats = features_from_files(Path.cwd(), data_dir, train_cfg.feature_version)
+        feats = features_from_files(Path.cwd(), data_dir, cfg.feature_version)
+    if feats.empty:
+        raise SystemExit(f"no {cfg.feature_version} features in the warehouse: "
+                         "use --source files, or run the DAG with that feature_version")
     versions = feats.data_version.unique()
     if len(versions) != 1:
         raise SystemExit(f"features mix data versions {versions}: rerun the DAG for all months")
@@ -89,7 +94,7 @@ def corpus(cfg: RetrievalConfig, data_dir: Path = SAMPLE_DIR,
         raw = pd.read_parquet(file, columns=["doc_id", "rtf"])
         parts.append(raw[raw.doc_id.isin(ids)])
     docs = pd.concat(parts).sort_values("doc_id", ignore_index=True)
-    docs["text"] = [text.mask(text.rtf_to_text(rtf)) for rtf in docs.rtf]
+    docs["text"] = [text.mask(text.rtf_to_text(rtf), cfg.feature_version) for rtf in docs.rtf]
     return docs[["doc_id", "text"]], versions[0]
 
 

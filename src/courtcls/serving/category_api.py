@@ -49,6 +49,7 @@ class Loaded:
     model = None
     version: str = ""
     run_id: str = ""
+    feature_version: str = "v1"     # text rules the model was trained with (its run's tag)
     vocabulary: set[str] = set()
     rule_table: dict = {}
     overall: list[str] = []
@@ -70,6 +71,8 @@ def load_forever() -> None:
             STATE.vocabulary = descriptors.word_vocabulary(model)
             STATE.rule_table = extra["rule_table"]
             STATE.overall = extra["classes"][:3]
+            STATE.feature_version = client.get_run(mv.run_id).data.tags.get("feature_version",
+                                                                            "v1")
             STATE.version, STATE.run_id = str(mv.version), mv.run_id
             STATE.model, STATE.error = model, ""
             MODEL_INFO.labels(CFG.model_name, ALIAS, STATE.version, GIT_COMMIT).set(1)
@@ -104,7 +107,8 @@ def ready(response: Response) -> dict:
         response.status_code = 503
         return {"status": "not ready", "reason": STATE.error, "alias": ALIAS}
     return {"status": "ready", "model": CFG.model_name, "alias": ALIAS,
-            "model_version": STATE.version, "run_id": STATE.run_id, "image_commit": GIT_COMMIT}
+            "model_version": STATE.version, "run_id": STATE.run_id,
+            "feature_version": STATE.feature_version, "image_commit": GIT_COMMIT}
 
 
 class Claim(BaseModel):
@@ -120,7 +124,7 @@ class Label(BaseModel):
 
 def features(claim: Claim) -> pd.DataFrame:
     """The model's input columns, computed from the request as the pipeline computes them."""
-    masked = text.mask(claim.claim_text)
+    masked = text.mask(claim.claim_text, STATE.feature_version)
     return pd.DataFrame({"claim_text": [masked], "court_code": [str(claim.court_code)],
                          "defendant_type": [text.defendant_type(masked) if masked else "unknown"]})
 

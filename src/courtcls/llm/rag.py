@@ -75,13 +75,12 @@ def corpus(cfg: RetrievalConfig, data_dir: Path = SAMPLE_DIR,
            source: str = "warehouse") -> tuple[pd.DataFrame, str]:
     """(doc_id, text) of the sampled training-period rulings, and the data version."""
     train_cfg = TrainConfig()
-    if source == "warehouse":
-        feats = warehouse.read_features(warehouse.engine(), cfg.feature_version)
-    else:
+    feats = (warehouse.read_features(warehouse.engine(), cfg.feature_version)
+             if source == "warehouse" else pd.DataFrame())
+    if feats.empty:     # files asked for, or the warehouse holds only newer feature versions
+        if source == "warehouse":
+            print(f"no {cfg.feature_version} features in the warehouse: built from {data_dir}")
         feats = features_from_files(Path.cwd(), data_dir, cfg.feature_version)
-    if feats.empty:
-        raise SystemExit(f"no {cfg.feature_version} features in the warehouse: "
-                         "use --source files, or run the DAG with that feature_version")
     versions = feats.data_version.unique()
     if len(versions) != 1:
         raise SystemExit(f"features mix data versions {versions}: rerun the DAG for all months")

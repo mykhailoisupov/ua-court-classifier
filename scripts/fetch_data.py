@@ -75,8 +75,8 @@ def main() -> None:
     if dvc("push", str(DVC_FILE)):
         print("pushed to the DVC remote, so `make reproduce` can pull it into a clean checkout")
     else:
-        print("could not push to the DVC remote (is `make up` running?); run `make data-push` later",
-              file=sys.stderr)
+        print("could not push to the DVC remote (is `make up` running?); "
+              "run `make data-push` later", file=sys.stderr)
 
 
 if __name__ == "__main__":

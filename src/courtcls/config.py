@@ -11,6 +11,7 @@ from pathlib import Path
 # MLflow
 EXPERIMENT = "ua-court-classifier"      # experiment of every training run and the LLM baseline
 RAG_EXPERIMENT = "ua-court-rag"         # experiment of the retrieval evaluation runs
+SEARCH_EXPERIMENT = "ua-court-model-search"     # candidate models compared on validation
 MODEL_NAME = "ua-court-classifier"      # registered model
 CHAMPION = "champion"                   # alias of the version in use; serving loads it
 
@@ -34,6 +35,13 @@ class SplitConfig:      # train.split: [start, end) of the event date; a set kee
     train: tuple[str, str] = ("2000-01-01", "2021-10-01")       # published before its end
     val: tuple[str, str] = ("2021-10-01", "2022-01-01")
     test: tuple[str, str] = ("2022-01-01", "2022-03-01")
+
+
+@dataclass
+class BacktestConfig:   # search --backtest: train on everything before a window, score the window
+    windows: tuple[tuple[str, str], ...] = (("2021-04-01", "2021-07-01"),
+                                            ("2021-07-01", "2021-10-01"),
+                                            ("2021-10-01", "2022-01-01"))   # the last = validation
 
 
 @dataclass
@@ -65,6 +73,25 @@ class LogRegConfig:     # model.model_pipeline: multinomial logistic regression
 
 
 @dataclass
+class SvmConfig:        # model "svm": linear SVM, probabilities by sigmoid calibration
+    C: float = 0.5
+    class_weight: str = "balanced"
+    calibration_folds: int = 3
+
+
+@dataclass
+class NbConfig:         # model "cnb": complement naive Bayes
+    alpha: float = 0.3
+
+
+@dataclass
+class EmbedConfig:      # block "embed": sentence embedding of the claim (rag dependency group)
+    model: str = "intfloat/multilingual-e5-small"
+    prefix: str = "query: "
+    max_tokens: int = 512           # the claim is cut to its first max_tokens tokens
+
+
+@dataclass
 class ReproduceConfig:  # reproduce: when a rebuilt version counts as the same
     metric: str = "model_test_macro_f1"
     tolerance: float = 0.005        # allowed |reproduced - registered|
@@ -81,6 +108,14 @@ class TrainConfig:
     chars: TfidfConfig = field(default_factory=lambda: TfidfConfig(    # 3-5 letter pieces:
         analyzer="char_wb", ngram_range=(3, 5), min_df=3, max_features=100_000))  # word endings
     logreg: LogRegConfig = field(default_factory=LogRegConfig)
+    # The model: its input blocks (words, chars, cats, embed) and its classifier: logreg, svm, cnb,
+    # or vote (soft vote of logreg on the tf-idf blocks and logreg on embed + cats). The default is
+    # the registered model; courtcls.training.search compares the others.
+    model: str = "logreg"
+    blocks: tuple[str, ...] = ("words", "chars", "cats")
+    svm: SvmConfig = field(default_factory=SvmConfig)
+    nb: NbConfig = field(default_factory=NbConfig)
+    embed: EmbedConfig = field(default_factory=EmbedConfig)
     reproduce: ReproduceConfig = field(default_factory=ReproduceConfig)
 
 

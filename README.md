@@ -299,6 +299,38 @@ With the v2 text rules ([Feature versions](#feature-versions)) the same model is
 
 The model beats the rule on every metric. The rule's top-3 accuracy is fairly high because a few party types cover most cases (pension fund alone is 37%); its macro-F1 is low because, with three guesses per party type, most of the 21 classes are never its top-1 answer.
 
+### Model search
+
+`make search` ([`courtcls/training/search.py`](src/courtcls/training/search.py)) compares candidate models on one split, and logs to the MLflow experiment `ua-court-model-search`. Every candidate is a `TrainConfig` variant (classifier, input blocks, parameters), so a winner ships by changing the config defaults and running `make train`. The test set takes no part in choosing. Differences against the registered model come with a paired bootstrap interval, because validation has ~1,200 cases and a 0.01 gap can be noise. Evidence is in [`docs/evidence/model-search/`](docs/evidence/model-search/).
+
+**Round 1, 15 candidates on validation:**
+- Weaker regularisation looked like the win: C = 20 gave +0.019 macro-F1 (interval +0.005 … +0.034).
+- Sentence embeddings (multilingual e5) were worse on their own (−0.05 to −0.07). Added to TF-IDF they gained +0.005, not significant, at 10× the latency and with PyTorch needed in serving.
+- A linear SVM had the best top-1 accuracy but a lower macro-F1, and complement naive Bayes was far behind.
+- Every input block (words, characters, party type and court) contributes.
+
+**Round 2:** C above 20 falls back. Bigger vocabularies and wider n-grams add +0.003 … +0.006 over C = 20, which is noise. Dropping the class weights raises top-3 accuracy to 0.948 but lowers macro-F1.
+
+**The chosen candidate did not hold up.** C = 20, scored once on the test months:
+
+| | val macro-F1 | test macro-F1 | test top-1 | test top-3 |
+|---|---|---|---|---|
+| registered configuration (C = 5, version 3) | 0.619 | **0.613** | 0.726 | 0.925 |
+| C = 20 | **0.639** | 0.587 | 0.717 | 0.929 |
+
+One validation quarter rewarded a closer fit to the training period, and the gain did not carry forward in time. So the choice moved to a backtest (`make search ARGS="--backtest"`). It trains on everything before a quarter and scores that quarter, for three quarters. This is the question deployment asks:
+
+| Candidate | mean macro-F1 | Apr–Jun 2021 | Jul–Sep 2021 | Oct–Dec 2021 | mean top-3 |
+|---|---|---|---|---|---|
+| C = 20, character 2–6-grams | 0.579 | 0.499 | 0.594 | 0.644 | 0.919 |
+| C = 10 | 0.578 | 0.504 | 0.601 | 0.630 | 0.920 |
+| **registered (C = 5)** | 0.577 | 0.499 | 0.612 | 0.619 | 0.917 |
+| C = 20 | 0.576 | 0.496 | 0.593 | 0.639 | 0.921 |
+| C = 2 | 0.553 | 0.475 | 0.584 | 0.599 | 0.906 |
+| linear SVM | 0.544 | 0.466 | 0.567 | 0.599 | 0.923 |
+
+Across quarters, every well-regularised logistic regression is within 0.003 of the registered one, so it stays. The scores grow with the training window, and a learning curve on the fixed split ([`scripts/learning_curve.py`](scripts/learning_curve.py)) separates size from period. Validation macro-F1 is 0.50 with 25% of the training set, 0.56 with 50%, 0.58 with 75% and 0.62 with all of it, and still rising, while top-3 accuracy levels off at ~0.93. The model is limited by data, mostly for the rare categories, not by its settings. That points the next round at a larger sample, not at a bigger model.
+
 ## One ruling, end to end
 
 Ruling **103453739** from the February 2022 batch, followed through every step with its real values. It is a test-set case, so the model never saw it in training.

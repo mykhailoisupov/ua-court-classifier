@@ -1,5 +1,5 @@
 .PHONY: setup lint test analysis up down data data-push sample ingest ingest-all counts bad-batch \
-	train reproduce index llm-baseline rag-questions rag-eval \
+	train search reproduce index llm-baseline rag-questions rag-eval \
 	k8s-up k8s-build k8s-forward k8s-status k8s-dashboard k8s-stop k8s-delete k8s-missing-model promote replay \
 	drift-now drift-threshold telegram-chat-id agent agent-eval agent-compare
 
@@ -74,6 +74,11 @@ bad-batch:
 # Train the rule baseline and the model on the feature table, register it with alias champion.
 train:
 	uv run python -m courtcls.training.train --register --out reports/train-result.json
+
+# Compare candidate models on validation (CPU/MPS, no API cost), logged to MLflow:
+# make search [ARGS="--only svm,cnb"]; then score the chosen one once on test: ARGS="--final NAME"
+search:
+	uv run --group rag python -m courtcls.training.search $(ARGS)
 
 # Reproduce a registered version from its lineage tags: make reproduce [VERSION=1]
 reproduce:

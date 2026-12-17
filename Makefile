@@ -20,8 +20,7 @@ setup:
 lint:
 	uv run ruff check .
 
-# Unit tests: offline, no data files and no services (the serve group brings FastAPI; the tests
-# of the retrieval code are skipped unless the rag group is installed).
+# Unit tests: offline, no data files and no services (the serve group brings FastAPI).
 test:
 	uv run --group serve pytest -q
 
@@ -43,8 +42,9 @@ down:
 	$(COMPOSE) down
 
 # Retrieve the versioned raw sample from the DVC remote and verify it against data/raw/sample.dvc.
+# The raw sample: dvc pull, or the public copy on the GitHub release if the remote is empty.
 data:
-	uv run dvc pull data/raw/sample.dvc
+	uv run python scripts/fetch_data.py
 	uv run dvc status data/raw/sample.dvc
 	@grep md5 data/raw/sample.dvc
 

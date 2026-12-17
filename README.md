@@ -471,7 +471,7 @@ make k8s-stop      # stop the cluster, state kept; make k8s-up starts it again
 make k8s-dashboard # the Kubernetes dashboard in the browser (pick namespace courtcls)
 ```
 
-`make k8s-up` starts Minikube (profile `courtcls`, Kubernetes 1.30, 6 GB, 4 CPUs), builds the two images inside it with the **tag = the commit**, applies everything in `k8s/`, trains and registers the model in the cluster's MLflow and builds the retrieval index **if they are missing** (from `data/raw/sample`, on the host), waits until every Deployment is ready and sends a smoke request to each service. TIMING_PLACEHOLDER
+`make k8s-up` starts Minikube (profile `courtcls`, Kubernetes 1.30, 6 GB, 4 CPUs), builds the two images inside it with the **tag = the commit**, applies everything in `k8s/`, trains and registers the model in the cluster's MLflow and builds the retrieval index **if they are missing** (from `data/raw/sample`, on the host), waits until every Deployment is ready and sends a smoke request to each service. On the existing cluster after commit `e7a1639` it took **127 s**, 110 s of it building the two images, and ended with a smoke answer from each service; a first run also creates the cluster, pulls the base images, trains the model (~4 min) and builds the index (~1 min).
 
 | Component (namespace `courtcls`) | Kind | Job |
 |---|---|---|
@@ -486,7 +486,17 @@ make k8s-dashboard # the Kubernetes dashboard in the browser (pick namespace cou
 | `monitoring-data` | PersistentVolumeClaim | request log, labels, reports |
 
 ```
-PODS_PLACEHOLDER
+NAME                                   READY   STATUS      RESTARTS   AGE
+pod/alertmanager-7bffddb89b-m77nt      1/1     Running     0          17s
+pod/category-api-85f95d45b-hsjtf       1/1     Running     0          17s
+pod/grafana-69799b797c-2fbds           1/1     Running     0          17s
+pod/mlflow-b55d69b97-5xd27             1/1     Running     0          3h51m
+pod/postgres-7bc7fb9588-7mxnr          1/1     Running     0          3h57m
+pod/prometheus-ddf95b59-2sf29          1/1     Running     0          16s
+pod/pushgateway-57477b49bb-wvtmt       1/1     Running     0          3h57m
+pod/rag-api-5779cddcb9-gwdrs           1/1     Running     0          17s
+pod/retrain-trigger-744f7799d4-kj24l   1/1     Running     0          17s
+(plus Completed pods of the drift-monitor CronJob and the retraining Job)
 ```
 
 | Service (after `make k8s-forward`) | Address |

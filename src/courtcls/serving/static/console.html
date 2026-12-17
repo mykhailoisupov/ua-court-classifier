@@ -280,7 +280,11 @@ $("#btn-suggest").onclick = async () => {
 };
 
 // Ask
-function linkDocs(text) { return esc(text).replace(/\[(\d{5,})\]|doc_id\s*(\d{5,})/g, (m, a, b) => `<span class="doc">${a || b}</span>`); }
+// The model's answer is plain text with at most **bold** and doc ids; escaped first, so no HTML gets in
+function linkDocs(text) {
+  return esc(text).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/\[(\d{5,})\]|doc_id\s*(\d{5,})/g, (m, a, b) => `<span class="doc">${a || b}</span>`);
+}
 $("#btn-ask").onclick = async () => {
   const btn = $("#btn-ask"), out = $("#ask-out"), question = $("#question").value.trim();
   if (!question) { out.innerHTML = '<div class="err">Write a question first.</div>'; return; }

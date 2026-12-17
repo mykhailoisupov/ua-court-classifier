@@ -1,18 +1,80 @@
 # ua-court-classifier
 
-[![ci](https://github.com/mykhailoisupov/ua-court-classifier/actions/workflows/lint.yml/badge.svg)](https://github.com/mykhailoisupov/ua-court-classifier/actions/workflows/lint.yml)
+**An end-to-end MLOps system for Ukrainian administrative courts.** It starts from the open court register and ends at a monitored Kubernetes service that suggests a case category for each new claim. When the incoming cases drift, it alerts the engineer and retrains a challenger model.
 
-When a new administrative claim reaches a Ukrainian court, a clerk assigns it a case category by hand, and the automated assignment of a judge depends on that category.
-This project designs a system that reads the claim text and suggests the three most likely categories with their confidence, which the clerk confirms or corrects.
-Claims themselves are not public, so the model learns from the first ruling of each case in the Unified State Register of Court Decisions (ЄДРСР), which restates the claim and carries the official category code.
-The system replays the register month by month: it ingests each new monthly batch, retrains, and monitors drift such as the change in caseload after martial law began in 2022.
-An LLM component sits next to the model: the same task done zero-shot as a baseline, and retrieval over past rulings that answers a clerk's questions with cited rulings ([LLM component](#llm-component)).
-The serving side runs on a local Kubernetes cluster with monitoring, drift alerts and alert-started retraining ([Serving on Minikube](#serving-on-minikube)). A bounded agent uses the model and the retriever as its two tools, and a console in the browser serves all of it to the clerk ([Agent](#agent)).
-It is built over five labs of the KSE MLOps course; the design is in [`docs/design.md`](docs/design.md).
+[![ci](https://github.com/mykhailoisupov/ua-court-classifier/actions/workflows/lint.yml/badge.svg)](https://github.com/mykhailoisupov/ua-court-classifier/actions/workflows/lint.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/serving-Kubernetes-326CE5?logo=kubernetes&logoColor=white)
+![MLflow](https://img.shields.io/badge/registry-MLflow-0194E2?logo=mlflow&logoColor=white)
+![Airflow](https://img.shields.io/badge/pipeline-Airflow-017CEE?logo=apacheairflow&logoColor=white)
+
+![The clerk's console: a category suggestion, an agent run with its step trace, and the trace browser](docs/img/console-demo.gif)
+
+When a claim reaches a Ukrainian administrative court, a clerk picks its category by hand, and the automatic assignment of a judge depends on that choice. This system reads the claim and suggests the three most likely categories with their confidence. The clerk confirms or corrects the suggestion, and the confirmation flows back as a label.
+
+Claims are not public, so the model learns from the first ruling of each case in the Unified State Register of Court Decisions (ЄДРСР). That ruling restates the claim and carries the official category. The register is replayed month by month over 2021 and early 2022, so the system meets real drift, such as the change in caseload when martial law began.
+
+## The pipeline, start to end
+
+```mermaid
+flowchart LR
+  subgraph D["① Data"]
+    direction TB
+    REG[("Open court register<br/>ЄДРСР")] --> SAMPLE["monthly sample<br/>7,000 rulings"] --> DVC["DVC → MinIO<br/>versioned by hash"]
+  end
+  subgraph P["② Pipeline · Airflow"]
+    direction TB
+    ING["extract · validate<br/>transform · load"] --> QG{"quality<br/>gate"} --> FEAT[("feature table<br/>PostgreSQL")]
+  end
+  subgraph T["③ Train · MLflow"]
+    direction TB
+    TRAIN["TF-IDF + logistic regression<br/>vs rule baseline"] --> REGY[("model registry<br/>champion · challenger")]
+  end
+  subgraph S["④ Serve · Kubernetes"]
+    direction TB
+    UI(["clerk's console"]) --> API["category-api<br/>top-3 categories"]
+    UI --> RAG["rag-api<br/>RAG with citations"]
+    UI --> AGENT["agent-api<br/>bounded LLM agent"]
+  end
+  subgraph M["⑤ Monitor"]
+    direction TB
+    LOG[("request + label log")] --> DRIFT["drift CronJob<br/>Evidently PSI"] --> AM["Prometheus → Alertmanager<br/>Grafana · Telegram"]
+  end
+  D --> P --> T -- "alias champion" --> S -- "every request" --> M
+  M -. "drift alert → retrain Job → challenger" .-> T
+```
+
+| Stage | What happens | Built with | Details |
+|---|---|---|---|
+| ① Data | 500 first rulings a month for 14 months, drawn with a fixed seed from the open register. The data version is the DVC content hash, and every model records it | DVC, MinIO (S3) | [Data](#data) |
+| ② Pipeline | One Airflow run per month: extract, validate, transform, load, quality check, build features. A rerun replaces its month (499/499 rows, no duplicates). A batch that fails the gate never reaches the feature table | Airflow 3, PostgreSQL | [Pipeline](#pipeline) |
+| ③ Train | A rule baseline and TF-IDF with logistic regression, both logged to MLflow with the data hash and git commit. The model is registered under the alias `champion`. `make reproduce` rebuilds it from those two and gets the same metric (difference 0.0000) | scikit-learn, MLflow | [Model](#model), [Tracking](#tracking-registry-and-lineage) |
+| ④ Serve | `category-api` loads whatever the `champion` alias points to, so promotion and rollback move the alias and nothing is redeployed. Images are tagged with the commit and every answer names its model version. Beside it are retrieval over past rulings and an agent that uses both services as tools, all behind one console | FastAPI, Kubernetes (Minikube), pgvector, OpenAI API | [Serving](#serving-on-minikube), [LLM](#llm-component), [Agent](#agent) |
+| ⑤ Monitor | Every request and every confirmed label is logged. A CronJob computes drift (PSI) and pushes it to Prometheus. An alert reaches the engineer on Telegram and starts a retrain Job, which registers a `challenger`. A person promotes it | Evidently, Prometheus, Alertmanager, Grafana | [Drift](#drift), [Monitoring](#monitoring-drift-and-the-alert) |
+
+**What the project shows**
+- **Reproducibility end to end.** Each registered model carries its data version, commit and parameters, and one command rebuilds it.
+- **A closed loop with a person in it.** Drift starts the retraining, but only a person promotes the new model. The clerk's confirmations become the labels the next model trains on.
+- **Operations, not only a model:**
+  - health contracts and rollouts on Kubernetes;
+  - Prometheus metrics and a Grafana dashboard for every service, including LLM tokens and cost;
+  - alerts routed to Telegram;
+  - one command (`make k8s-up`) that brings up the whole cluster in about two minutes.
+- **LLMs where they earn their place.**
+  - A zero-shot LLM baseline lost to the cheap trained model (macro-F1 0.454 vs 0.611), so the trained model serves.
+  - RAG over past rulings answers questions with citations: hit@5 0.85 on 40 questions.
+  - The agent is bounded in code: an allowlist, a step budget and a trace of every step.
+  - It is evaluated by script on 14 tasks, with 14/14 on three passes.
+- **Engineering hygiene.**
+  - Every parameter is in one typed config.
+  - 69 offline unit tests and ruff run in CI.
+  - Secrets come from `.env` and Kubernetes Secrets and are never committed.
+  - All LLM work in the project cost under $1.
+- **Measured, not claimed.** Results come with their MLflow run id or evidence file, the runs that disagree are reported next to the ones that agree, and the limits are listed in [Known limitations](#known-limitations).
 
 **Contents:** [Quickstart](#quickstart) · [Data](#data) · [Pipeline](#pipeline) · [Model](#model) · [LLM component](#llm-component) · [Drift](#drift) · [Serving on Minikube](#serving-on-minikube) · [Agent](#agent) · [Tracking and lineage](#tracking-registry-and-lineage) · [Repository](#repository) · [Known limitations](#known-limitations) · [Maturity scorecard](#maturity-scorecard)
 
-## How it fits together
+## How it fits together, command by command
 
 ```
 data.gov.ua + court file server
@@ -841,3 +903,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | Drift signal reaches a human | the injected party-type shift (PSI 0.633 > 0.2) fires `InputDriftPartyType`, sent to Telegram and to the retraining trigger ([Monitoring](#monitoring-drift-and-the-alert), [Retraining](#retraining-started-by-the-alert)) | Lab 4 |
 | One command brings the system up | `make k8s-up` starts the cluster, builds, deploys, registers the model and the index if missing, and answers a smoke request to each service ([Bring it up](#bring-it-up)) | Lab 4 |
 | Agent traced and evaluated | a JSON-lines trace per run (every call: input, output, tokens, cost); 14 tasks with script-checked criteria run three times (two at temperature 0, one at 1.0), 14/14 each, mean 2.2 steps, $0.00046 per task, in MLflow `ua-court-agent`; a trace that ends at the budget and one refused by the allowlist ([Agent](#agent)) | Lab 5 |
+
+## About
+
+Built by Mykhailo Isupov. The project started as the course project of the KSE MLOps course and grew in five stages, tagged `lab-1` to `lab-4` (design, data pipeline and training, LLM component, serving and monitoring); the agent and the console came last. The full design, with requirements, trade-offs, cost and risks, is in [`docs/design.md`](docs/design.md).

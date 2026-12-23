@@ -1,0 +1,14 @@
+data version 321c619d9314d1129f6e1517ed19effe.dir, text rules v2
+sizes: train 15015, val 4842, test 3121; base test 784
+
+trained on      train rows  scored on   macro-F1  top-1  top-3
+base sample           3765  base val       0.619  0.756  0.932
+base sample           3765  val            0.640  0.748  0.933
+base sample           3765  base test      0.613  0.726  0.925
+base sample           3765  test           0.640  0.730  0.927
+full sample          15015  base val       0.676  0.790  0.953
+full sample          15015  val            0.682  0.779  0.950
+full sample          15015  base test      0.650  0.758  0.953
+full sample          15015  test           0.665  0.763  0.940
+
+classes: 21 shared; only base []; only full []

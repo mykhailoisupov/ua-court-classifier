@@ -20,7 +20,7 @@ Claims are not public, so the model learns from the first ruling of each case in
 flowchart LR
   subgraph D["① Data"]
     direction TB
-    REG[("Open court register<br/>ЄДРСР")] --> SAMPLE["monthly sample<br/>7,000 rulings"] --> DVC["DVC → MinIO<br/>versioned by hash"]
+    REG[("Open court register<br/>ЄДРСР")] --> SAMPLE["monthly sample<br/>28,000 rulings"] --> DVC["DVC → MinIO<br/>versioned by hash"]
   end
   subgraph P["② Pipeline · Airflow"]
     direction TB
@@ -46,8 +46,8 @@ flowchart LR
 
 | Stage | What happens | Built with | Details |
 |---|---|---|---|
-| ① Data | 500 first rulings a month for 14 months, drawn with a fixed seed from the open register. The data version is the DVC content hash, and every model records it | DVC, MinIO (S3) | [Data](#data) |
-| ② Pipeline | One Airflow run per month: extract, validate, transform, load, quality check, build features. A rerun replaces its month (499/499 rows, no duplicates). A batch that fails the gate never reaches the feature table | Airflow 3, PostgreSQL | [Pipeline](#pipeline) |
+| ① Data | 2,000 first rulings a month for 14 months, drawn with a fixed seed from the open register; a larger sample keeps the smaller one unchanged. The data version is the DVC content hash, and every model records it | DVC, MinIO (S3) | [Data](#data) |
+| ② Pipeline | One Airflow run per month: extract, validate, transform, load, quality check, build features. A rerun replaces its month (no duplicates). A batch that fails the gate never reaches the feature table | Airflow 3, PostgreSQL | [Pipeline](#pipeline) |
 | ③ Train | A rule baseline and TF-IDF with logistic regression, both logged to MLflow with the data hash and git commit. The model is registered under the alias `champion`. `make reproduce` rebuilds it from those two and gets the same metric (difference 0.0000) | scikit-learn, MLflow | [Model](#model), [Tracking](#tracking-registry-and-lineage) |
 | ④ Serve | `category-api` loads whatever the `champion` alias points to, so promotion and rollback move the alias and nothing is redeployed. Images are tagged with the commit and every answer names its model version. Beside it are retrieval over past rulings and an agent that uses both services as tools, all behind one console | FastAPI, Kubernetes (Minikube), pgvector, OpenAI API | [Serving](#serving-on-minikube), [LLM](#llm-component), [Agent](#agent) |
 | ⑤ Monitor | Every request and every confirmed label is logged. A CronJob computes drift (PSI) and pushes it to Prometheus. An alert reaches the engineer on Telegram and starts a retrain Job, which registers a `challenger`. A person promotes it | Evidently, Prometheus, Alertmanager, Grafana | [Drift](#drift), [Monitoring](#monitoring-drift-and-the-alert) |
@@ -67,10 +67,10 @@ flowchart LR
   - It is evaluated by script on 14 tasks, with 14/14 on three passes.
 - **Engineering hygiene.**
   - Every parameter is in one typed config.
-  - 101 offline unit tests and ruff run in CI.
+  - 103 offline unit tests and ruff run in CI.
   - Secrets come from `.env` and Kubernetes Secrets and are never committed.
   - All LLM work in the project cost under $1.
-- **Model choice that survives time.** 22 candidates (regularisation, SVM, naive Bayes, multilingual embeddings, an ensemble) were compared with bootstrap intervals. The validation winner lost on the test months, so the choice moved to a rolling backtest over three quarters, where the simple model holds. A learning curve shows that more data, not a bigger model, is the next gain ([Model search](#model-search)).
+- **Model choice that survives time.** 22 candidates (regularisation, SVM, naive Bayes, multilingual embeddings, an ensemble) were compared with bootstrap intervals. The validation winner lost on the test months, so the choice moved to a rolling backtest over three quarters, where the simple model holds. A learning curve pointed at data instead, and a 4× larger sample raised test macro-F1 on the same cases from 0.613 to 0.650 (0.665 on the larger test set), with the model unchanged ([Model search](#model-search)).
 - **Measured, not claimed.** Results come with their MLflow run id or evidence file, the runs that disagree are reported next to the ones that agree, and the limits are listed in [Known limitations](#known-limitations).
 
 **Contents:** [Quickstart](#quickstart) · [Data](#data) · [Pipeline](#pipeline) · [Model](#model) · [Model search](#model-search) · [LLM component](#llm-component) · [Drift](#drift) · [Serving on Minikube](#serving-on-minikube) · [Agent](#agent) · [Tracking and lineage](#tracking-registry-and-lineage) · [Repository](#repository) · [Known limitations](#known-limitations) · [Maturity scorecard](#maturity-scorecard)
@@ -79,7 +79,7 @@ flowchart LR
 
 ```
 data.gov.ua + court file server
-        │  make sample          500 first rulings per month, Jan 2021 – Feb 2022
+        │  make sample          2,000 first rulings per month, Jan 2021 – Feb 2022
         ▼
 data/raw/sample/month=YYYY-MM.parquet ──dvc push──► MinIO bucket "dvc"   (data version = DVC hash)
         │
@@ -118,8 +118,8 @@ make setup        # pinned Python environment (uv.lock) + pre-commit hook
 make lint         # ruff; CI runs it and make test on every push
 make up           # MinIO, PostgreSQL, Airflow, MLflow; creates .env from .env.example on first run
 make data         # the raw sample: dvc pull from MinIO, or on a fresh machine the public copy (GitHub release)
-make ingest-all   # run the pipeline for all 14 months (~7 min)
-make train        # baseline + model, logged to MLflow, registered with alias champion (~4 min)
+make ingest-all   # run the pipeline for all 14 months (~15 min)
+make train        # baseline + model, logged to MLflow, registered with alias champion (~7 min)
 make reproduce    # rebuild the champion from its data version and commit, compare the metric
 make search       # compare candidate models (a few minutes; first run downloads two embedding models, ~1.6 GB)
 
@@ -149,18 +149,19 @@ One month at a time: `make ingest MONTH=2021-06`, then `make counts MONTH=2021-0
 **Sample.** The full register is ~1 GB per year, so the versioned dataset is a sample (`src/courtcls/data/sample.py`):
 
 - unit: the first published document of a case, which is a ruling (ухвала) in 99.9% of cases;
-- population: first-instance administrative rulings (`judgment_code` 5) not removed from the register (`status` 1);
-- 500 rulings per calendar month of the ruling date, January 2021 – February 2022: 14 batches, 7,000 rulings;
-- uniform random draw with seed 20261103; 5% spares replace texts the file server no longer serves;
-- each batch file holds the register's metadata columns, the RTF bytes as published and their sha256.
+- population: first-instance administrative rulings (`judgment_code` 5) not removed from the register (`status` 1), 16,000–56,000 a month;
+- 2,000 rulings per calendar month of the ruling date, January 2021 – February 2022: 14 batches, 28,000 rulings;
+- drawn in two steps, both uniform with seed 20261103: the **base sample** of 500 a month (data version 1, `10f33f94…dir`, the data of model versions 1–3), then 1,500 more a month from the rulings not yet in it (`--keep`). The base rows stay byte for byte as they were (checked against data version 1) and are marked `base_sample`, so anything defined on the base sample, such as the retrieval corpus and its evaluation questions, carries over;
+- 5% spares replace texts the file server no longer serves (none were needed for the top-up);
+- each batch file holds the register's metadata columns, the RTF bytes as published, their sha256 and `base_sample`.
 
 **Version and retrieval.**
 
 | | |
 |---|---|
 | Remote type | S3-compatible: MinIO in this repository's Docker Compose, bucket `dvc`, endpoint `http://localhost:9000` (`.dvc/config`, committed). Credentials come from `.env`, never committed |
-| Retrieve | `make up && make data` ([`scripts/fetch_data.py`](scripts/fetch_data.py)): `dvc pull` from MinIO; on a fresh machine, whose MinIO is empty, it downloads the public copy from the release [`data-sample-v1`](https://github.com/mykhailoisupov/ua-court-classifier/releases/tag/data-sample-v1) instead. It checks the DVC manifest against the data version, checks every file against the manifest, then pushes to MinIO, so `make reproduce` can pull it too. Then `dvc status` |
-| Checksum | DVC hash `10f33f94dde1a55299d4382cc4e420ce.dir`: 14 files, 21,311,230 bytes (`data/raw/sample.dvc`) |
+| Retrieve | `make up && make data` ([`scripts/fetch_data.py`](scripts/fetch_data.py)): `dvc pull` from MinIO; on a fresh machine, whose MinIO is empty, it downloads the public copy of that data version instead: release [`data-sample-v2`](https://github.com/mykhailoisupov/ua-court-classifier/releases/tag/data-sample-v2) (base sample: [`data-sample-v1`](https://github.com/mykhailoisupov/ua-court-classifier/releases/tag/data-sample-v1)), found by asking each release for the manifest ([`courtcls/data/release.py`](src/courtcls/data/release.py)). `make reproduce` falls back to the same copies, so older models can be rebuilt on a fresh machine too. It checks the DVC manifest against the data version, checks every file against the manifest, then pushes to MinIO, so `make reproduce` can pull it too. Then `dvc status` |
+| Checksum | DVC hash `321c619d9314d1129f6e1517ed19effe.dir`: 14 files, 75,175,244 bytes (`data/raw/sample.dvc`). The base sample: `10f33f94dde1a55299d4382cc4e420ce.dir`, 21,311,230 bytes |
 
 The DVC hash is the **data version identifier**. It is written to every clean row, every feature row and every MLflow run as `data_version`. The `validate` task also checks each batch file's md5 against the DVC manifest.
 
@@ -168,12 +169,12 @@ The DVC hash is the **data version identifier**. It is written to every clean ro
 
 | Rule | Rows |
 |---|---|
-| Ruling without a category code: no label, dropped | 16 of 7,000 |
+| Ruling without a category code: no label, dropped | 51 of 28,000 |
 | Publication date before the ruling date: clamped to the ruling date | 1 |
 | NUL and other control characters in the RTF text: replaced by spaces | (PostgreSQL rejects them) |
 | Judge name, category code and case number in the text: masked | label leakage |
 
-After cleaning: **6,984 cases** (497–500 per month), 260 courts, masked claim text p50 2,428 / p90 6,957 characters. The filing date is found in the text for 2,365 cases (34%); the rest use the ruling date as event date.
+After cleaning: **27,949 cases** (1,993–1,999 per month), 458 courts, masked claim text p50 2,392 / p90 6,800 characters. The filing date is found in the text for 9,897 cases (35%); the rest use the ruling date as event date.
 
 ## Pipeline
 
@@ -242,30 +243,30 @@ The text rules that build `claim_text` and `event_date` are versioned in [`court
 
 | Version | Rules | Used by |
 |---|---|---|
-| `v1` | the first rules, kept unchanged | registered versions 1 and 2, the retrieval corpus (its index and evaluation were built on it) |
-| `v2` (default) | three faults fixed; on the 7,000 rulings they change 460 claim texts and 51 event dates. The train and test sets keep the same cases; 2 validation cases move | registered version 3, **the champion**, and every new training run |
+| `v1` | the first rules, kept unchanged | registered versions 1 and 2, the first retrieval index (`af78c5af3118`) |
+| `v2` (default) | three faults fixed; on the 7,000 rulings of the base sample they change 460 claim texts and 51 event dates. The train and test sets keep the same cases; 2 validation cases move | registered versions 3 and 4 (**the champion**), the retrieval index since data version 2, every new training run |
 
-The three faults v2 fixes, all found by the unit tests on real rulings:
+The three faults v2 fixes, all found by the unit tests on real rulings (counts on the base sample):
 - **The claim section ran into the operative part.** The heading pattern allows spaces between letters, so it also matched an ordinary "постанови в" inside the claim and cut 166 claims early. It also missed the feminine "УХВАЛИЛА:" of a judge or panel, so 269 claims kept the court's whole decision, which the clerk cannot have at registration. v2 ends the claim only at an operative heading followed by a colon, in either gender.
 - **A short header gave the ruling's own date as the filing date** (66 rulings): v2 skips a date equal to the ruling date that stands before the claim heading.
 - **Case numbers with a four-digit year** (`640/12345/2021`) were not masked. v2 masks them, but only for years 19xx/20xx, so other identifiers stay.
 
 ## Model
 
-**Task.** Single-label classification of the claim into 21 classes: the 20 most frequent categories of the training period plus "other". The 20 cover 81.7% of training cases; "other" is 18.3% of train, 13.3% of validation, 9.7% of test. The largest class, 40149 (claims of persons discharged from public service), is 16.7% of training cases; the smallest of the 20 has 37. The output is a probability per class; the top 3 are shown to the clerk.
+**Task.** Single-label classification of the claim into 21 classes: the 20 most frequent categories of the training period plus "other". The 20 cover 82.1% of training cases; "other" is 17.9% of train, 13.3% of validation, 11.3% of test. The largest class, 40149 (claims of persons discharged from public service), is 16.1% of training cases; the smallest of the 20 has 164 (37 in the base sample). The output is a probability per class; the top 3 are shown to the clerk.
 
 **Split by time** (`split()` in `src/courtcls/training/train.py`, dates in `SplitConfig`, `src/courtcls/config.py`), on `event_date`, keeping only cases published (`available_date`) before the set's end:
 
 | Set | Event dates | Cases |
 |---|---|---|
-| train | before 2021-10-01 | 3,765 |
-| validation | 2021-10-01 – 2021-12-31 | 1,205 |
-| test | 2022-01-01 – 2022-02-28 | 784 |
-| excluded | published after their set's end | 1,230 |
+| train | before 2021-10-01 | 15,015 (base sample 3,765) |
+| validation | 2021-10-01 – 2021-12-31 | 4,842 (1,205) |
+| test | 2022-01-01 – 2022-02-28 | 3,121 (784) |
+| excluded | published after their set's end | 4,971 (1,230) |
 
-The exclusion is the leakage rule: a model trained as of October 2021 could not have seen a case published later. Publication lags are long in 2021 (p90 315 days), hence 17.6% excluded.
+The exclusion is the leakage rule: a model trained as of October 2021 could not have seen a case published later. Publication lags are long in 2021 (p90 315 days), hence 17.8% excluded.
 
-**Rule baseline.** Party type from keywords in the claim's opening: the defendant ("до <defendant> про …"), or, if no agency is named there, the agency in the first 300 characters (e.g. the tax service suing a company). Types: pension fund 37%, other 21%, social protection 13%, tax 8%, military 8%, local council, police, enforcement, customs, migration. Prediction: the three most frequent categories of that type in the training set.
+**Rule baseline.** Party type from keywords in the claim's opening: the defendant ("до <defendant> про …"), or, if no agency is named there, the agency in the first 300 characters (e.g. the tax service suing a company). Types (training set): pension fund 34%, other 24%, social protection 14%, tax 10%, local council 5%, police 5%, military, enforcement, customs, migration. Prediction: the three most frequent categories of that type in the training set.
 
 **Model.** One scikit-learn pipeline (`model_pipeline()` in `src/courtcls/training/model.py`), saved whole, so serving applies exactly the training transformations. Every setting below lives in [`src/courtcls/config.py`](src/courtcls/config.py) (`TfidfConfig`, `LogRegConfig`):
 
@@ -276,7 +277,7 @@ The exclusion is the leakage rule: a model trained as of October 2021 could not 
 | one-hot | `defendant_type`, `court_code`; unknown values ignored |
 | classifier | multinomial logistic regression, C = 5, balanced class weights, lbfgs, max_iter 3000, seed 20261103 |
 
-Training takes ~4 minutes on a laptop CPU and has no random steps besides the fixed seed. To try other settings, edit `TrainConfig` in `src/courtcls/config.py`; to try another model, edit `model_pipeline()` (or `rule_baseline()`) in `src/courtcls/training/model.py`. Commit, then `make train`: the run becomes the next registered version and takes the alias `champion`.
+Training takes ~7 minutes on a laptop CPU (~4 on the base sample) and has no random steps besides the fixed seed. To try other settings, edit `TrainConfig` in `src/courtcls/config.py`; to try another model, edit `model_pipeline()` (or `rule_baseline()`) in `src/courtcls/training/model.py`. Commit, then `make train`: the run becomes the next registered version and takes the alias `champion`.
 
 Where the code is:
 
@@ -289,18 +290,26 @@ Where the code is:
 
 **Metrics** on validation and test, for both the rule and the model: macro-F1 over the 21 classes (main metric: every category counts equally), top-1 accuracy, top-3 accuracy (whether the true category is among the three shown).
 
-**Results.** Registered version 1 (MLflow run `fbe71d8fe06b4d528b609851acdb38c3`, data `10f33f94dde1a55299d4382cc4e420ce.dir`, commit `b24b33d`):
+**Results.** The champion is **version 4**: the configuration above, trained on the 2,000-a-month sample (run `88cb1a42d2a74504a07d1186f3776e2b`, data `321c619d9314d1129f6e1517ed19effe.dir`, commit `257b1b9`, clean tree). Version numbers are those of the serving registry in the cluster; the training MLflow numbers its own, and there the same model is version 2.
 
 | | Set | macro-F1 | top-1 accuracy | top-3 accuracy |
 |---|---|---|---|---|
-| Rule baseline | validation | 0.154 | 0.450 | 0.826 |
-| Logistic regression | validation | **0.621** | **0.754** | **0.933** |
-| Rule baseline | test | 0.152 | 0.399 | 0.821 |
-| Logistic regression | test | **0.611** | **0.726** | **0.926** |
+| Rule baseline | validation | 0.176 | 0.454 | 0.794 |
+| Logistic regression | validation | **0.682** | **0.779** | **0.950** |
+| Rule baseline | test | 0.181 | 0.464 | 0.797 |
+| Logistic regression | test | **0.665** | **0.763** | **0.940** |
 
-With the v2 text rules ([Feature versions](#feature-versions)) the same model is registered as version 3 (run `fde8f5edcdce4effb2dbb85673f3fd00`, commit `d8eb2d9`, clean tree): test macro-F1 0.613, top-1 0.726, top-3 0.925, validation macro-F1 0.619. The fixes are about correctness, so the scores barely move. **Version 3 is the champion** since 2026-12-23: `make promote VERSION=3` moved the alias, `category-api` reports version 3 with `feature_version` v2, the drift job uses version 3's training rows, and the agent's evaluation passed 14/14 against it ([`docs/evidence/promote-v3.txt`](docs/evidence/promote-v3.txt)). The walk-through below and the LLM comparison were made with version 1.
+The earlier versions were trained on the base sample (500 a month) and scored on its 784 test cases. Version 4, scored on those same cases:
 
-The model beats the rule on every metric. The rule's top-3 accuracy is fairly high because a few party types cover most cases (pension fund alone is 37%); its macro-F1 is low because, with three guesses per party type, most of the 21 classes are never its top-1 answer.
+| Version | Data | Text rules | test macro-F1 | top-1 | top-3 | Run, commit |
+|---|---|---|---|---|---|---|
+| 1 | base sample | v1 | 0.611 | 0.726 | 0.926 | `fbe71d8fe06b4d528b609851acdb38c3`, `b24b33d` |
+| 3 | base sample | v2 | 0.613 | 0.726 | 0.925 | `fde8f5edcdce4effb2dbb85673f3fd00`, `d8eb2d9` |
+| **4** | 2,000 a month | v2 | **0.650** | **0.758** | **0.953** | `88cb1a42d2a74504a07d1186f3776e2b`, `257b1b9` |
+
+Version 3 changed only the text rules ([Feature versions](#feature-versions)): they fix correctness, so the scores barely move. Version 4 changed only the data, as the [model search](#model-search) suggested. Each became the champion with `make promote` (version 3 on 2026-12-23, version 4 on 2026-12-24). After each promotion, `category-api` reported the new version and its text rules, the drift job used its training rows, and the agent's evaluation passed 14/14 ([`docs/evidence/promote-v3.txt`](docs/evidence/promote-v3.txt), [`docs/evidence/data-v2.txt`](docs/evidence/data-v2.txt)). The walk-through below and the LLM comparison were made with version 1.
+
+The model beats the rule on every metric. The rule's top-3 accuracy is fairly high because a few party types cover most cases (pension fund alone is 34%); its macro-F1 is low because, with three guesses per party type, most of the 21 classes are never its top-1 answer.
 
 ### Model search
 
@@ -334,9 +343,21 @@ One validation quarter rewarded a closer fit to the training period, and the gai
 
 Across quarters, every well-regularised logistic regression is within 0.003 of the registered one, so it stays. The scores grow with the training window, and a learning curve on the fixed split ([`scripts/learning_curve.py`](scripts/learning_curve.py)) separates size from period. Validation macro-F1 is 0.50 with 25% of the training set, 0.56 with 50%, 0.58 with 75% and 0.62 with all of it, and still rising, while top-3 accuracy levels off at ~0.93. The model is limited by data, mostly for the rare categories, not by its settings. That points the next round at a larger sample, not at a bigger model.
 
+**Round 3: more data.** The sample grew to 2,000 rulings a month (data version 2), keeping the base sample inside it. [`scripts/data_size.py`](scripts/data_size.py) trains the registered configuration on both samples and scores both on the same cases ([`docs/evidence/data-size.txt`](docs/evidence/data-size.txt)):
+
+| Trained on | train cases | base test (784) macro-F1 / top-1 / top-3 | full test (3,121) macro-F1 / top-1 / top-3 |
+|---|---|---|---|
+| base sample (= version 3) | 3,765 | 0.613 / 0.726 / 0.925 | 0.640 / 0.730 / 0.927 |
+| 2,000 a month (= version 4) | 15,015 | **0.650 / 0.758 / 0.953** | **0.665 / 0.763 / 0.940** |
+
+Both models have the same 21 classes, and the first row reproduces version 3 exactly, so the gap is the data alone. On the larger sample:
+- The learning curve flattens. Validation macro-F1 is 0.63 with 25% of the training set, 0.66 with 50%, 0.68 with 75% and 0.68 with all of it ([`learning-curve-data-v2.txt`](docs/evidence/model-search/learning-curve-data-v2.txt)). More of the same data no longer buys much.
+- In the backtest, weaker regularisation now wins every quarter, but by little: C = 20 averages 0.669 against 0.663 for C = 5 ([`backtest-data-v2.md`](docs/evidence/model-search/backtest-data-v2.md)). Version 4 keeps C = 5, so that it differs from version 3 in its data only. C = 20 is the candidate for the next retraining, to be confirmed on new months.
+
+
 ## One ruling, end to end
 
-Ruling **103453739** from the February 2022 batch, followed through every step with its real values. It is a test-set case, so the model never saw it in training.
+Ruling **103453739** from the February 2022 batch, followed through every step with its real values, as processed for version 1 (base sample, v1 text rules). It is a test-set case, so the model never saw it in training.
 
 **1. Sample** (`make sample`, `src/courtcls/data/sample.py`). The register row, as drawn from `documents.csv` of the 2022 archive:
 
@@ -474,7 +495,7 @@ DVC files data/raw/sample                                question (evaluation se
         settings in RetrievalConfig, one file              → metrics, cost, latency → MLflow ua-court-rag
 ```
 
-**Corpus.** The full text of **400 rulings** of the training period (event date before 2021-10-01), drawn with the seed from the DVC-versioned sample (`10f33f94…dir`). Public: the register is open data, parties are depersonalized by the register, and judge names, category codes and case numbers are masked as in the features. Test-period rulings are not in the corpus.
+**Corpus.** The full text of **400 rulings** of the training period (event date before 2021-10-01), drawn with the seed from the base sample (the first 500 a month), so a larger sample keeps the same 400 rulings and the evaluation questions stay valid. Since data version 2 the corpus is built with the v2 text rules (index `6126b60c3f7f`); the first index, `af78c5af3118`, used v1 on the same 400 rulings. Public: the register is open data, parties are depersonalized by the register, and judge names, category codes and case numbers are masked as in the features. Test-period rulings are not in the corpus.
 
 **Chunks.** A ruling is too long to embed or to pass to the LLM whole, so it is cut into chunks: pieces of about `chunk_size` characters, cut at a space, each repeating the last `overlap` characters of the one before so that a sentence on a border is not lost. Each chunk gets its own vector; retrieval returns chunks, not whole rulings.
 
@@ -482,7 +503,7 @@ DVC files data/raw/sample                                question (evaluation se
 
 ```
 $ make index
-index af78c5af3118 (chunk_size=3200, overlap=100, intfloat/multilingual-e5-small, data 10f33f94dde1a55299d4382cc4e420ce.dir)
+index 6126b60c3f7f (chunk_size=3200, overlap=100, intfloat/multilingual-e5-small, data 321c619d9314d1129f6e1517ed19effe.dir)
 documents: 400  chunks: 956
 ```
 
@@ -505,7 +526,7 @@ The index key is a hash of the settings and the data version. The table `rag.ind
 | `cites_unretrieved_rate` | answers citing a ruling the retriever did not return (an invented source) |
 | `not_found_rate` | answers saying "Не знайдено" |
 
-**One parameter, four values: chunk size.** Overlap 100, top-k 5, the same 40 questions; commit `aa10bc2`, experiment `ua-court-rag`:
+**One parameter, four values: chunk size.** Overlap 100, top-k 5, the same 40 questions; commit `aa10bc2`, experiment `ua-court-rag`, first index (v1 text rules):
 
 | chunk size (characters) | chunks | hit@1 | hit@3 | hit@5 | MRR | answer score | grounded score | "not found" | cost per run |
 |---|---|---|---|---|---|---|---|---|---|
@@ -520,6 +541,7 @@ What changed and why:
 - **Ranking peaks at 1,600 and drops at 3,200.** The embedding model reads at most 512 tokens (about 1,500 characters of Ukrainian), so the vector of a 3,200-character chunk describes only its first half.
 - **Chosen: 3,200.** The answer is what the clerk reads, hit@5 is equal, and the cost is $0.002 higher per run. 1,600 is the choice if ranking matters more (e.g. showing a list of rulings instead of an answer).
 - No answer cited a ruling the retriever had not returned, in any run.
+- **Rebuilt with the v2 text rules** (index `6126b60c3f7f`, same 400 rulings, chunk size 3,200; run `8f3fd802d4af49caa12d776e528a360f`): hit@1 0.63, hit@3 0.85, hit@5 0.85, MRR 0.72, answer score 0.76, grounded score 0.75, "not found" 0.18. Retrieval is unchanged, and the answers differ by one or two questions, which is within noise ([`docs/evidence/data-v2.txt`](docs/evidence/data-v2.txt)).
 - The costs are those of this sweep, partly served from the provider's cache; an earlier, colder sweep with the same settings cost $0.023–0.047 per run.
 
 **Checking the judge.** 10 answers of the 1,600 run were graded by hand. The judge agreed on 9. The tenth (q32) shows the judge's weakness: the right ruling was not retrieved, the LLM answered from a similar case with the same outcome, and the judge gave 2 because the outcome matched. Most rulings in this corpus are procedural (proceedings opened, claim left without motion), so outcomes repeat. `grounded_answer_score` counts a score only when the answer cites the right ruling, which code checks, not an LLM. The judge is a different, stronger model than the one that answers, and the judge prompt is hashed like every other prompt.
@@ -546,7 +568,7 @@ Generating the evaluation set once cost $0.22. All the API calls of the retrieva
 
 ## Drift
 
-A model learns the world as it was in its training months. **Drift** is any change after that which makes those months a worse guide. Four kinds matter here, each with an example from this data. **PSI** (population stability index) measures how far a distribution has moved: PSI = Σ (q − p) · ln(q / p) over the bins or categories, with p = share in training and q = share in the new data. Below 0.1 means stable, 0.1–0.25 a moderate shift, above 0.25 a large one.
+A model learns the world as it was in its training months. **Drift** is any change after that which makes those months a worse guide. Four kinds matter here, each with an example from this data. **PSI** (population stability index) measures how far a distribution has moved: PSI = Σ (q − p) · ln(q / p) over the bins or categories, with p = share in training and q = share in the new data. Below 0.1 means stable, 0.1–0.25 a moderate shift, above 0.25 a large one. The figures in this section, and the alert threshold, were measured on the base sample with version 1.
 
 **Data drift (covariate shift): the inputs change, P(x).** The claims look different, whether or not the rule for labelling them has changed. Training (2021) vs test (Jan–Feb 2022) in this sample:
 
@@ -827,6 +849,7 @@ Every cited doc_id must also have come back from `retrieve` in the same run. Too
 | 2 | 0 | **14/14** (100%) | 2.21 | $0.00045 | $0.0063 |
 | 3 | 1.0 | **14/14** (100%) | 2.29 | $0.00046 | $0.0065 |
 | 4, after promoting version 3 | 0 | **14/14** (100%) | 2.36 | $0.00055 | $0.0076 |
+| 5, after promoting version 4 | 0 | **14/14** (100%) | 2.29 | $0.00052 | $0.0073 |
 
 **Why the runs differ.** The two passes at temperature 0 (the serving temperature) agree task by task in outcome and steps, so a third ran at 1.0. There t05 took 3 steps instead of 2. The model worded its first search differently, and the exact pgvector search returned a different set of chunks for that wording. The chunk with the court's decision (chunk 3 of ruling 97798915) was not among them, so the model searched again. The `retrieve` input and the doc_id and chunk of every result are in the traces ([`t05-temp0-one-search`](docs/evidence/agent/traces/t05-temp0-one-search.jsonl), [`t05-temp1-two-searches`](docs/evidence/agent/traces/t05-temp1-two-searches.jsonl)). Cost moves even when behaviour does not: t12 cost $0.00018 in pass 1 and $0.00007 in pass 2 with the same 1,272 input tokens, because the provider served 1,146 of them from its prompt cache the second time (`tokens_cached` in [`t12-cache-cold`](docs/evidence/agent/traces/t12-cache-cold.jsonl) / [`t12-cache-warm`](docs/evidence/agent/traces/t12-cache-warm.jsonl)).
 
@@ -879,7 +902,7 @@ registered model_test_macro_f1 0.6106  reproduced 0.6106  |diff| 0.0000  toleran
 reproduced within tolerance
 ```
 
-Version 1 carries `git_dirty=true`: when it was trained, the working tree had an uncommitted change to `README.md` only. The code and data it names are exactly commit `b24b33d` and `10f33f94…dir`, which the reproduction above confirms. Version 3, the champion since 2026-12-23, was trained from a clean tree (commit `d8eb2d9`). The same steps were also run from a fresh clone, on a new Compose stack with an empty MinIO: `make data` downloaded the public copy, then all 14 months went through the DAG. Training registered test macro-F1 0.6134, and `make reproduce` gave a difference of 0.0000.
+Version 1 carries `git_dirty=true`: when it was trained, the working tree had an uncommitted change to `README.md` only. The code and data it names are exactly commit `b24b33d` and `10f33f94…dir`, which the reproduction above confirms. Versions 3 and 4 were trained from clean trees (commits `d8eb2d9`, `257b1b9`). The champion, version 4, reproduces exactly as well: `make reproduce` rebuilt it from data version 2 and commit `257b1b9` with a difference of 0.0000 ([`docs/evidence/data-v2.txt`](docs/evidence/data-v2.txt)). The same steps were also run from a fresh clone, on a new Compose stack with an empty MinIO: `make data` downloaded the public copy, then all 14 months went through the DAG. Training registered test macro-F1 0.6134, and `make reproduce` gave a difference of 0.0000.
 
 ## Services and where to look
 
@@ -899,7 +922,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | `docs/design.md` | the design document |
 | `analysis/` | the data analysis behind the design document (`make analysis`, see [`analysis/README.md`](analysis/README.md)) |
 | `src/courtcls/config.py` | all names, paths and parameters |
-| `src/courtcls/data/` | `sample.py` draws the sample and downloads the ruling texts; `text.py` RTF parsing, claim section, masking, filing date, party type; `pipeline.py` extract, validate, transform, quality_check, build_features; `warehouse.py` table definitions, delete-then-insert loads; `broken.py` the deliberately broken batch for the quality-gate test |
+| `src/courtcls/data/` | `sample.py` draws the sample and downloads the ruling texts; `text.py` RTF parsing, claim section, masking, filing date, party type; `pipeline.py` extract, validate, transform, quality_check, build_features; `release.py` the public copies of each data version; `warehouse.py` table definitions, delete-then-insert loads; `broken.py` the deliberately broken batch for the quality-gate test |
 | `src/courtcls/training/` | `model.py` the rule baseline, the logistic-regression pipeline and the other candidates, metrics; `train.py` one training run: split, fit, evaluate, MLflow logging and registration; `reproduce.py` rebuilds a registered version from its tags; `search.py` the model search and backtest; `embeddings.py` the sentence-embedding input block (cached on disk) |
 | `src/courtcls/llm/` | `client.py` the OpenAI-compatible client (tokens, cost, latency); `baseline.py` the LLM baseline run; `rag.py` the retrieval index and search; `rag_questions.py` the evaluation set; `rag_eval.py` the evaluation run. Needs the `rag` dependency group except for `client.py` and `baseline.py` |
 | `prompts/` | every prompt, as a file whose hash each LLM run logs |
@@ -916,7 +939,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | `prompts/agent_system.txt`, `data/eval/agent_tasks.jsonl` | the agent's instructions; its evaluation set (14 tasks with pass criteria) |
 | `tests/` | unit tests (`make test`): text processing, pipeline, model, LLM client, monitoring, the services and the agent with a scripted LLM; offline, run by CI |
 | `scripts/fetch_data.py` | `make data`: the raw sample from DVC, or from the public release copy, checked against the DVC hash |
-| `scripts/benchmark.py`, `scripts/drift_threshold.py`, `scripts/learning_curve.py` | the latency benchmark; the false-alarm and detection rates behind the 0.2 threshold; the learning curve |
+| `scripts/benchmark.py`, `scripts/drift_threshold.py`, `scripts/learning_curve.py`, `scripts/data_size.py` | the latency benchmark; the false-alarm and detection rates behind the 0.2 threshold; the learning curve; base sample vs larger sample on the same cases |
 | `docs/evidence/` | command outputs quoted in this README |
 | `docker-compose.yml`, `docker/` | the local stack (data, training, retrieval) and the Dockerfiles of the two services and MLflow |
 | `.env.example` | the variables `.env` must define |
@@ -933,8 +956,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 - Images are built inside Minikube and not pushed to a registry; there is no automatic deployment from CI.
 - The agent's evaluation set is 14 tasks: 100% on three passes says the bounds hold on these tasks, not that it is right on every claim. Its category is only as good as the model behind `predict` (macro-F1 0.61), and its retrieval answers inherit the procedural corpus of the retrieval index.
 - The agent's `predict` calls are logged by `category-api` like any request, but the drift monitor leaves out request ids `agent-…`: evaluation passes repeat the same claims, which would shift the window. The cost is that the monitor does not see real clerk tasks that go through the agent either; the console's direct suggestions (`console-…`) are monitored.
-- The sample is 500 rulings a month, and the learning curve is still rising at the full training set: the rare categories need more data, which no model setting replaced ([Model search](#model-search)).
-- The retrieval corpus stays on the v1 text rules (the champion uses v2) until its index and its evaluation are rebuilt together.
+- The learning curve flattens at 2,000 rulings a month (validation macro-F1 0.68 at 75% and at 100% of the training set). The next gains need something other than more of the same data: weaker regularisation (+0.006 in the backtest), or a model that reads more than words and characters. Two pension categories (40148 and 40149) remain hard to separate because the claim text often does not name the pension.
 
 ## Maturity scorecard
 
@@ -942,7 +964,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 |---|---|---|
 | Repository reproducible from a clean clone | CI is green; `make setup` and `make lint` succeed on a fresh clone | `lab-1` |
 | Design document exists and is current | [`docs/design.md`](docs/design.md) follows the template, every section filled or marked as an assumption | `lab-1` |
-| Data versioned | `make up && make data` pulls `data/raw/sample` from the MinIO remote, or on a fresh machine downloads the public copy from the GitHub release; either way it is checked against checksum `10f33f94dde1a55299d4382cc4e420ce.dir` ([Data](#data)) | `lab-2` |
+| Data versioned | `make up && make data` pulls `data/raw/sample` from the MinIO remote, or on a fresh machine downloads the public copy of that data version from its GitHub release; either way it is checked against checksum `321c619d9314d1129f6e1517ed19effe.dir` (base sample `10f33f94dde1a55299d4382cc4e420ce.dir`) ([Data](#data)) | `lab-2` |
 | Pipeline idempotent | June 2021 run twice: 499 / 499 rows in both tables ([Idempotency](#idempotency)) | `lab-2` |
 | Quality gate present | the broken June batch fails `quality_check`, screenshot of the red task ([Quality gate](#quality-gate)) | `lab-2` |
 | Experiments tracked | every run in MLflow has parameters, metrics, `data_version` and `git_commit` ([Tracking](#tracking-registry-and-lineage)) | `lab-2` |
@@ -955,7 +977,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | Monitoring scheduled | CronJob `drift-monitor` every 10 min (Evidently PSI, report in MLflow), Grafana dashboard over three windows ([Monitoring](#monitoring-drift-and-the-alert)) | `lab-4` |
 | Drift signal reaches a human | the injected party-type shift (PSI 0.633 > 0.2) fires `InputDriftPartyType`, sent to Telegram and to the retraining trigger ([Monitoring](#monitoring-drift-and-the-alert), [Retraining](#retraining-started-by-the-alert)) | `lab-4` |
 | One command brings the system up | `make k8s-up` starts the cluster, builds, deploys, registers the model and the index if missing, and answers a smoke request to each service ([Bring it up](#bring-it-up)) | `lab-4` |
-| Model chosen on evidence | 22 candidates with bootstrap intervals, the chosen one scored once on test, a rolling backtest over three quarters and a learning curve, all in [`docs/evidence/model-search/`](docs/evidence/model-search/) ([Model search](#model-search)) | after `lab-4` |
+| Model chosen on evidence | 22 candidates with bootstrap intervals, the chosen one scored once on test, a rolling backtest over three quarters, a learning curve, and the data-size comparison behind version 4, all in [`docs/evidence/model-search/`](docs/evidence/model-search/) ([Model search](#model-search)) | after `lab-4` |
 | Agent traced and evaluated | a JSON-lines trace per run (every call: input, output, tokens, cost); 14 tasks with script-checked criteria run three times (two at temperature 0, one at 1.0), 14/14 each, mean 2.2 steps, $0.00046 per task, in MLflow `ua-court-agent`; a trace that ends at the budget and one refused by the allowlist ([Agent](#agent)) | after `lab-4` |
 
 ## About

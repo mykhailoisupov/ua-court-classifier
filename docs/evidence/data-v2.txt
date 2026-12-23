@@ -1,0 +1,41 @@
+# Data version 2 (321c619d9314d1129f6e1517ed19effe.dir): train, reproduce, register, promote (2026-12-24)
+
+$ make train   # training MLflow (Compose), commit 257b1b9, clean tree
+Created version '2' of model 'ua-court-classifier'.
+model_test_macro_f1              0.6654
+model_test_top1_accuracy         0.7629
+model_test_top3_accuracy         0.9404
+model_val_macro_f1               0.6820
+model_val_top1_accuracy          0.7794
+model_val_top3_accuracy          0.9498
+rule_test_macro_f1               0.1805
+{"run_id": "019a504618714562ab89c4d0a961b305", "data_version": "321c619d9314d1129f6e1517ed19effe.dir", "git_commit": "257b1b9d6b004a23292ac7dedaf202c856bf4b44", "model_version": "2"}
+
+$ make reproduce
+model version 2: git_commit 257b1b9d6b004a23292ac7dedaf202c856bf4b44, data_version 321c619d9314d1129f6e1517ed19effe.dir, model_test_macro_f1 0.6654
+registered model_test_macro_f1 0.6654  reproduced 0.6654  |diff| 0.0000  tolerance 0.005  new run 69f94916ee65480699b4a73d1002aea3
+reproduced within tolerance
+
+$ MLFLOW_TRACKING_URI=<cluster MLflow> python -m courtcls.training.train --register --alias ""   # serving registry
+Created version '4' of model 'ua-court-classifier'.
+{"run_id": "88cb1a42d2a74504a07d1186f3776e2b", "data_version": "321c619d9314d1129f6e1517ed19effe.dir", "git_commit": "257b1b9d6b004a23292ac7dedaf202c856bf4b44", "model_version": "4"}
+
+$ make promote VERSION=4
+ua-court-classifier@champion: version 3 -> 4
+image before: courtcls-category-api:257b1b9d6b00
+deployment.apps/category-api restarted
+deployment "category-api" successfully rolled out
+image after:  courtcls-category-api:257b1b9d6b00
+prediction endpoint reports model_version 4
+
+$ make index && make rag-eval   # retrieval corpus: the same 400 rulings, v2 text rules
+answer_score                 0.7625
+cites_unretrieved_rate       0.0000
+cost_usd                     0.0474
+grounded_answer_score        0.7500
+hit_rate_at_1                0.6250
+hit_rate_at_3                0.8500
+hit_rate_at_5                0.8500
+mrr                          0.7208
+not_found_rate               0.1750
+{"run_id": "8f3fd802d4af49caa12d776e528a360f", "index_key": "6126b60c3f7f", "git_commit": "257b1b9d6b004a23292ac7dedaf202c856bf4b44"}

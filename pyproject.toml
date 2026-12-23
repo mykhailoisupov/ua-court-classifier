@@ -1,6 +1,6 @@
 [project]
 name = "ua-court-classifier"
-version = "1.0.0"
+version = "1.1.0"
 description = "Suggests the category of a new administrative court case from the claim text, trained on Ukraine's open court register (EDRSR)."
 readme = "README.md"
 license = "MIT"

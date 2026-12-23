@@ -5,7 +5,9 @@
 
 1. Reads the version's tags (git_commit, data_version) and its run's test macro-F1.
 2. Checks out that commit into a git worktree (.reproduce/<commit>).
-3. `dvc pull` there retrieves exactly the data the commit's data/raw/sample.dvc names.
+3. `dvc pull` there retrieves exactly the data the commit's data/raw/sample.dvc names; when the
+   DVC remote lacks it (a fresh machine), the public copy of that data version is downloaded and
+   checked against it (courtcls.data.release).
 4. Retrains in that checkout with features rebuilt from the pulled files (`--source files`),
    logging a new MLflow run tagged `reproduces=<version>`.
 5. Passes if the new metric is within the tolerance of the registered one
@@ -21,7 +23,7 @@ from pathlib import Path
 from mlflow.tracking import MlflowClient
 
 from courtcls.config import CHAMPION, DVC_FILE, MODEL_NAME, TrainConfig
-from courtcls.data import pipeline
+from courtcls.data import pipeline, release
 
 
 def run(cmd: list[str], cwd: Path) -> None:
@@ -51,7 +53,10 @@ def main() -> None:
         run(["git", "worktree", "add", "--detach", str(tree), commit], repo)
     try:
         run(["uv", "sync", "--locked", "--quiet"], tree)
-        run(["uv", "run", "dvc", "pull", str(DVC_FILE)], tree)
+        print("$ uv run dvc pull", DVC_FILE, flush=True)
+        if subprocess.run(["uv", "run", "dvc", "pull", str(DVC_FILE)], cwd=tree).returncode:
+            print("the DVC remote does not have it: using the public copy")
+            release.download(version, tree)
         found = pipeline.data_version(tree)
         if found != version:
             sys.exit(f"commit {commit} names data {found}, the version tag says {version}")

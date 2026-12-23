@@ -52,8 +52,10 @@ data-push:
 	uv run dvc push data/raw/sample.dvc
 
 # Rebuild the sample from data.gov.ua (needs `make analysis` first); then `dvc add` + data-push.
+# The base sample (500 a month, versions 1-3) and the top-up to 2,000 that keeps it unchanged
 sample:
 	uv run python -m courtcls.data.sample --per-month 500
+	uv run python -m courtcls.data.sample --per-month 2000 --keep data/raw/sample
 
 # Run ingest_monthly for one month: make ingest MONTH=2021-06 [SOURCE=data/broken]
 ingest:

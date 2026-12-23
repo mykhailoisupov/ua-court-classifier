@@ -87,6 +87,9 @@ def corpus(cfg: RetrievalConfig, data_dir: Path = SAMPLE_DIR,
     if versions[0] != pipeline.data_version(Path.cwd()):
         raise SystemExit("the warehouse holds another data version than data/raw/sample.dvc")
     train_ids = split(feats, train_cfg)["train"].doc_id
+    # Only rulings of the base sample (the first 500 a month): a larger sample contains it, so the
+    # corpus, and the evaluation questions written from it, stay the same 400 rulings.
+    train_ids = train_ids[train_ids.isin(pipeline.base_sample_ids(data_dir))]
     ids = set(train_ids.sample(cfg.corpus_docs, random_state=cfg.seed))
     parts = []
     for file in sorted(data_dir.glob("month=*.parquet")):

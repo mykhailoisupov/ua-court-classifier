@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 from courtcls.config import DVC_FILE, FEATURE_VERSION, QUALITY
 from courtcls.data import text
@@ -70,6 +71,16 @@ def validate(raw: pd.DataFrame, month: str, file: Path, manifest: dict[str, str]
         if expected != actual:
             raise QualityError(f"{file.name} md5 {actual} != DVC manifest {expected}")
     return {"rows": len(raw), "month": month}
+
+
+def base_sample_ids(data_dir: Path) -> set:
+    """doc_ids of the base sample; a sample without the base_sample column is all base."""
+    ids = set()
+    for file in sorted(data_dir.glob("month=*.parquet")):
+        has_flag = "base_sample" in pq.read_schema(file).names
+        raw = pd.read_parquet(file, columns=["doc_id"] + (["base_sample"] if has_flag else []))
+        ids |= set(raw[raw.base_sample].doc_id if has_flag else raw.doc_id)
+    return ids
 
 
 def transform(raw: pd.DataFrame, month: str, version: str,

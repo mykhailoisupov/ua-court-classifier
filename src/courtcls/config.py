@@ -162,7 +162,7 @@ class RetrievalConfig:      # rag: corpus -> chunks -> embeddings -> pgvector ->
     passage_prefix: str = "passage: "
     top_k: int = 5
     seed: int = 20261103
-    feature_version: str = "v1"     # text rules of the corpus; the index was evaluated on v1
+    feature_version: str = "v2"     # text rules of the corpus (v1 = the first index, af78c5af3118)
 
 
 @dataclass

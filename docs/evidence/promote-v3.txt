@@ -1,0 +1,13 @@
+$ make promote VERSION=3   # 2026-12-23: version 3 (v2 text rules, clean commit d8eb2d9) becomes the champion
+ua-court-classifier@champion: version 1 -> 3
+image before: courtcls-category-api:1a3e73f355d8
+deployment.apps/category-api restarted
+deployment "category-api" successfully rolled out
+image after:  courtcls-category-api:1a3e73f355d8
+prediction endpoint reports model_version 3
+
+$ curl -s localhost:18100/health/ready   # category-api through kubectl port-forward
+{"status":"ready","model":"ua-court-classifier","alias":"champion","model_version":"3","run_id":"fde8f5edcdce4effb2dbb85673f3fd00","feature_version":"v2","image_commit":"1a3e73f355d83f742c1be43022f97c01b5c27a53"}
+
+$ make drift-now
+window since 2026-12-17 19:51:30.712263+00:00: 56 requests (need 500); champion version 3; quality {'labelled_rows': 0.0}

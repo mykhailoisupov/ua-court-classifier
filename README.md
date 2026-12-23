@@ -243,7 +243,7 @@ The text rules that build `claim_text` and `event_date` are versioned in [`court
 | Version | Rules | Used by |
 |---|---|---|
 | `v1` | the first rules, kept unchanged | registered versions 1 and 2, the retrieval corpus (its index and evaluation were built on it) |
-| `v2` (default) | three faults fixed; on the 7,000 rulings they change 460 claim texts and 51 event dates. The train and test sets keep the same cases; 2 validation cases move | registered version 3 and every new training run |
+| `v2` (default) | three faults fixed; on the 7,000 rulings they change 460 claim texts and 51 event dates. The train and test sets keep the same cases; 2 validation cases move | registered version 3, **the champion**, and every new training run |
 
 The three faults v2 fixes, all found by the unit tests on real rulings:
 - **The claim section ran into the operative part.** The heading pattern allows spaces between letters, so it also matched an ordinary "постанови в" inside the claim and cut 166 claims early. It also missed the feminine "УХВАЛИЛА:" of a judge or panel, so 269 claims kept the court's whole decision, which the clerk cannot have at registration. v2 ends the claim only at an operative heading followed by a colon, in either gender.
@@ -298,7 +298,7 @@ Where the code is:
 | Rule baseline | test | 0.152 | 0.399 | 0.821 |
 | Logistic regression | test | **0.611** | **0.726** | **0.926** |
 
-With the v2 text rules ([Feature versions](#feature-versions)) the same model is registered as version 3 (run `fde8f5edcdce4effb2dbb85673f3fd00`, commit `d8eb2d9`, clean tree): test macro-F1 0.613, top-1 0.726, top-3 0.925, validation macro-F1 0.619. The fixes are about correctness, so the scores barely move. Version 3 has no alias: promoting it is a person's decision (`make promote VERSION=3`).
+With the v2 text rules ([Feature versions](#feature-versions)) the same model is registered as version 3 (run `fde8f5edcdce4effb2dbb85673f3fd00`, commit `d8eb2d9`, clean tree): test macro-F1 0.613, top-1 0.726, top-3 0.925, validation macro-F1 0.619. The fixes are about correctness, so the scores barely move. **Version 3 is the champion** since 2026-12-23: `make promote VERSION=3` moved the alias, `category-api` reports version 3 with `feature_version` v2, the drift job uses version 3's training rows, and the agent's evaluation passed 14/14 against it ([`docs/evidence/promote-v3.txt`](docs/evidence/promote-v3.txt)). The walk-through below and the LLM comparison were made with version 1.
 
 The model beats the rule on every metric. The rule's top-3 accuracy is fairly high because a few party types cover most cases (pension fund alone is 37%); its macro-F1 is low because, with three guesses per party type, most of the 21 classes are never its top-1 answer.
 
@@ -450,7 +450,7 @@ Same split, labels and metric function (`model.scores`) as the trained model, lo
 |---|---|---|---|
 | Rule baseline | 0.152 | 0.399 | 0.821 |
 | LLM zero-shot, `gpt-6-luna` | 0.454 | 0.592 | 0.820 |
-| Logistic regression (champion) | **0.611** | **0.726** | **0.926** |
+| Logistic regression (version 1) | **0.611** | **0.726** | **0.926** |
 
 Run `269d79c947f7454da415cfa284b390bd` (commit `33f7f97`): 784 calls, 0 errors, 0 unusable replies, 1.10M input and 15k output tokens, latency p50 1.15 s / p95 2.90 s per call, 8 in parallel.
 
@@ -826,6 +826,7 @@ Every cited doc_id must also have come back from `retrieve` in the same run. Too
 | 1 | 0 | **14/14** (100%) | 2.21 | $0.00046 | $0.0064 |
 | 2 | 0 | **14/14** (100%) | 2.21 | $0.00045 | $0.0063 |
 | 3 | 1.0 | **14/14** (100%) | 2.29 | $0.00046 | $0.0065 |
+| 4, after promoting version 3 | 0 | **14/14** (100%) | 2.36 | $0.00055 | $0.0076 |
 
 **Why the runs differ.** The two passes at temperature 0 (the serving temperature) agree task by task in outcome and steps, so a third ran at 1.0. There t05 took 3 steps instead of 2. The model worded its first search differently, and the exact pgvector search returned a different set of chunks for that wording. The chunk with the court's decision (chunk 3 of ruling 97798915) was not among them, so the model searched again. The `retrieve` input and the doc_id and chunk of every result are in the traces ([`t05-temp0-one-search`](docs/evidence/agent/traces/t05-temp0-one-search.jsonl), [`t05-temp1-two-searches`](docs/evidence/agent/traces/t05-temp1-two-searches.jsonl)). Cost moves even when behaviour does not: t12 cost $0.00018 in pass 1 and $0.00007 in pass 2 with the same 1,272 input tokens, because the provider served 1,146 of them from its prompt cache the second time (`tokens_cached` in [`t12-cache-cold`](docs/evidence/agent/traces/t12-cache-cold.jsonl) / [`t12-cache-warm`](docs/evidence/agent/traces/t12-cache-warm.jsonl)).
 
@@ -878,7 +879,7 @@ registered model_test_macro_f1 0.6106  reproduced 0.6106  |diff| 0.0000  toleran
 reproduced within tolerance
 ```
 
-Version 1 carries `git_dirty=true`: when it was trained, the working tree had an uncommitted change to `README.md` only. The code and data it names are exactly commit `b24b33d` and `10f33f94…dir`, which the reproduction above confirms. Version 3 was trained from a clean tree. The same steps were also run from a fresh clone, on a new Compose stack with an empty MinIO: `make data` downloaded the public copy, then all 14 months went through the DAG. Training registered test macro-F1 0.6134, and `make reproduce` gave a difference of 0.0000.
+Version 1 carries `git_dirty=true`: when it was trained, the working tree had an uncommitted change to `README.md` only. The code and data it names are exactly commit `b24b33d` and `10f33f94…dir`, which the reproduction above confirms. Version 3, the champion since 2026-12-23, was trained from a clean tree (commit `d8eb2d9`). The same steps were also run from a fresh clone, on a new Compose stack with an empty MinIO: `make data` downloaded the public copy, then all 14 months went through the DAG. Training registered test macro-F1 0.6134, and `make reproduce` gave a difference of 0.0000.
 
 ## Services and where to look
 
@@ -933,7 +934,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 - The agent's evaluation set is 14 tasks: 100% on three passes says the bounds hold on these tasks, not that it is right on every claim. Its category is only as good as the model behind `predict` (macro-F1 0.61), and its retrieval answers inherit the procedural corpus of the retrieval index.
 - The agent's `predict` calls are logged by `category-api` like any request, but the drift monitor leaves out request ids `agent-…`: evaluation passes repeat the same claims, which would shift the window. The cost is that the monitor does not see real clerk tasks that go through the agent either; the console's direct suggestions (`console-…`) are monitored.
 - The sample is 500 rulings a month, and the learning curve is still rising at the full training set: the rare categories need more data, which no model setting replaced ([Model search](#model-search)).
-- The champion is still version 1, trained on the v1 text rules; version 3 (v2 rules) waits for promotion. The retrieval corpus stays on v1 until its index and its evaluation are rebuilt together.
+- The retrieval corpus stays on the v1 text rules (the champion uses v2) until its index and its evaluation are rebuilt together.
 
 ## Maturity scorecard
 

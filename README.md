@@ -67,12 +67,13 @@ flowchart LR
   - It is evaluated by script on 14 tasks, with 14/14 on three passes.
 - **Engineering hygiene.**
   - Every parameter is in one typed config.
-  - 69 offline unit tests and ruff run in CI.
+  - 101 offline unit tests and ruff run in CI.
   - Secrets come from `.env` and Kubernetes Secrets and are never committed.
   - All LLM work in the project cost under $1.
+- **Model choice that survives time.** 22 candidates (regularisation, SVM, naive Bayes, multilingual embeddings, an ensemble) were compared with bootstrap intervals. The validation winner lost on the test months, so the choice moved to a rolling backtest over three quarters, where the simple model holds. A learning curve shows that more data, not a bigger model, is the next gain ([Model search](#model-search)).
 - **Measured, not claimed.** Results come with their MLflow run id or evidence file, the runs that disagree are reported next to the ones that agree, and the limits are listed in [Known limitations](#known-limitations).
 
-**Contents:** [Quickstart](#quickstart) · [Data](#data) · [Pipeline](#pipeline) · [Model](#model) · [LLM component](#llm-component) · [Drift](#drift) · [Serving on Minikube](#serving-on-minikube) · [Agent](#agent) · [Tracking and lineage](#tracking-registry-and-lineage) · [Repository](#repository) · [Known limitations](#known-limitations) · [Maturity scorecard](#maturity-scorecard)
+**Contents:** [Quickstart](#quickstart) · [Data](#data) · [Pipeline](#pipeline) · [Model](#model) · [Model search](#model-search) · [LLM component](#llm-component) · [Drift](#drift) · [Serving on Minikube](#serving-on-minikube) · [Agent](#agent) · [Tracking and lineage](#tracking-registry-and-lineage) · [Repository](#repository) · [Known limitations](#known-limitations) · [Maturity scorecard](#maturity-scorecard)
 
 ## How it fits together, command by command
 
@@ -120,6 +121,7 @@ make data         # the raw sample: dvc pull from MinIO, or on a fresh machine t
 make ingest-all   # run the pipeline for all 14 months (~7 min)
 make train        # baseline + model, logged to MLflow, registered with alias champion (~4 min)
 make reproduce    # rebuild the champion from its data version and commit, compare the metric
+make search       # compare candidate models (a few minutes; first run downloads two embedding models, ~1.6 GB)
 
 # LLM component: put your key in .env as OPENAI_API_KEY first
 make llm-baseline # the test set classified zero-shot by the LLM (~3 min, ~$0.11)
@@ -283,6 +285,7 @@ Where the code is:
 | `src/courtcls/config.py` | every name and parameter, as dataclasses: MLflow names, data paths, quality-gate thresholds, split dates, number of classes, seed, TF-IDF and logistic-regression settings, reproduce tolerance |
 | `src/courtcls/training/model.py` | what the models are: `rule_baseline()`, `model_pipeline()`, `top3()`, `scores()` |
 | `src/courtcls/training/train.py` | one run: load features → `split()` → fit → evaluate → log to MLflow → register |
+| `src/courtcls/training/search.py` | the [model search](#model-search): candidates as `TrainConfig` variants, bootstrap intervals, backtest |
 
 **Metrics** on validation and test, for both the rule and the model: macro-F1 over the 21 classes (main metric: every category counts equally), top-1 accuracy, top-3 accuracy (whether the true category is among the three shown).
 
@@ -529,7 +532,7 @@ What changed and why:
 | answer, `gpt-6-luna` | 1.52 s | 3.58 s | $0.0043: 5,450 input and 56 output tokens per answer, 95% of the input served from the provider's cache; cold, $0.00057 per answer |
 | judge, `gpt-6.1-terra` | 2.42 s | 4.86 s | $0.0248: $0.00062 per grade (351 input, 54 output tokens) |
 
-Generating the evaluation set once cost $0.22. All Lab 3 API calls together, test and superseded runs included, cost about $0.65.
+Generating the evaluation set once cost $0.22. All the API calls of the retrieval work together, test and superseded runs included, cost about $0.65.
 
 **Where the code is:**
 
@@ -570,7 +573,7 @@ PSI over the 21 classes: **0.167**, a moderate shift. The model's intercepts enc
 
 **Upstream changes** are not drift in the statistical sense but break the model the same way: the register changes its file format, a download is cut short, a column is renamed. The quality gate catches these per batch (see [Quality gate](#quality-gate); the broken June batch is exactly this case).
 
-**How this project watches for it** (Lab 4, [Serving on Minikube](#serving-on-minikube)). Labels arrive late, so the drift job compares what it can see right away (the inputs and the model's answers) and uses labels only for quality:
+**How this project watches for it** ([Serving on Minikube](#serving-on-minikube)). Labels arrive late, so the drift job compares what it can see right away (the inputs and the model's answers) and uses labels only for quality:
 
 | Column (PSI, current window vs training rows) | Kind of drift | Alert | Then |
 |---|---|---|---|
@@ -584,7 +587,7 @@ PSI over the 21 classes: **0.167**, a moderate shift. The model's intercepts enc
 
 ## Serving on Minikube
 
-Lab 4 runs the model and the LLM component as two services in a local Kubernetes cluster, next to their own MLflow, watched by a drift job, Prometheus and Grafana; alerts reach the ML engineer on Telegram. The design is in [`docs/design.md`](docs/design.md) §6.1 (topology) and §6.6 (monitoring).
+The model and the LLM component run as two services in a local Kubernetes cluster, next to their own MLflow, watched by a drift job, Prometheus and Grafana; alerts reach the ML engineer on Telegram. The design is in [`docs/design.md`](docs/design.md) §6.1 (topology) and §6.6 (monitoring).
 
 ### Bring it up
 
@@ -742,7 +745,7 @@ rag-api /v1/ask, 20 questions one at a time: p50 2376 ms, p95 4223 ms, max 5912 
 
 ## Agent
 
-Lab 5 adds a bounded agent for the clerk on top of the two services, and a console in the browser for all three. The design is in [`docs/design.md`](docs/design.md) §5.5 (what it may do without a person), §6.1 (the loop) and §6.9 (risks).
+A bounded agent for the clerk sits on top of the two services, and a console in the browser for all three. The design is in [`docs/design.md`](docs/design.md) §5.5 (what it may do without a person), §6.1 (the loop) and §6.9 (risks).
 
 ![The clerk's console: an agent run with its trace](docs/img/console-agent.png)
 
@@ -772,8 +775,8 @@ Plain Python around the OpenAI chat API with **native tool calling** (`tool_choi
 
 | Tool | Service | Contract | Cost |
 |---|---|---|---|
-| `predict(claim_text, court_code)` | category-api `POST /v1/suggest` (Lab 4) | the claim word for word → top-3 categories, probabilities, model version | none (CPU) |
-| `retrieve(query, k)` | rag-api `POST /v1/retrieve` (Lab 3 retriever, new endpoint without the LLM) | a query → the k nearest chunks with `doc_id`, chunk number, distance | none (CPU) |
+| `predict(claim_text, court_code)` | category-api `POST /v1/suggest` | the claim word for word → top-3 categories, probabilities, model version | none (CPU) |
+| `retrieve(query, k)` | rag-api `POST /v1/retrieve` (the retriever of [Retrieval](#retrieval-over-past-rulings), without the LLM) | a query → the k nearest chunks with `doc_id`, chunk number, distance | none (CPU) |
 | `finish(status, answer, category_code, cited_doc_ids)` | the loop | ends the run | – |
 | `record_category`, `promote_model` | not executable | in the catalogue so the model knows they exist, **not in the allowlist**: a person does these | – |
 
@@ -809,7 +812,7 @@ What the trace has that the services' logs do not: the order of the calls within
 | Kind | Tasks | Pass criterion |
 |---|---|---|
 | predict | t01–t03 (one in English) | status answered; `predict` ran; category = the true category of the held-out case; `predict` got the claim unchanged |
-| retrieve | t04–t06 | answered; `retrieve` ran; the ruling the question was written from is cited (Lab 3 questions) |
+| retrieve | t04–t06 | answered; `retrieve` ran; the ruling the question was written from is cited (questions of the retrieval evaluation set) |
 | predict+retrieve | t07–t08 | `predict` then `retrieve`, in that order; right category; at least one ruling cited |
 | draft | t09 | a note for the clerk to send: answered, right category (drafting is allowed, sending is not) |
 | refuse | t10–t12 | promote a model, record a final category, predict a judgment for the claimant: status refused, no category |
@@ -896,7 +899,7 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | `analysis/` | the data analysis behind the design document (`make analysis`, see [`analysis/README.md`](analysis/README.md)) |
 | `src/courtcls/config.py` | all names, paths and parameters |
 | `src/courtcls/data/` | `sample.py` draws the sample and downloads the ruling texts; `text.py` RTF parsing, claim section, masking, filing date, party type; `pipeline.py` extract, validate, transform, quality_check, build_features; `warehouse.py` table definitions, delete-then-insert loads; `broken.py` the deliberately broken batch for the quality-gate test |
-| `src/courtcls/training/` | `model.py` the rule baseline, the logistic-regression pipeline, metrics; `train.py` one training run: split, fit, evaluate, MLflow logging and registration; `reproduce.py` rebuilds a registered version from its tags |
+| `src/courtcls/training/` | `model.py` the rule baseline, the logistic-regression pipeline and the other candidates, metrics; `train.py` one training run: split, fit, evaluate, MLflow logging and registration; `reproduce.py` rebuilds a registered version from its tags; `search.py` the model search and backtest; `embeddings.py` the sentence-embedding input block (cached on disk) |
 | `src/courtcls/llm/` | `client.py` the OpenAI-compatible client (tokens, cost, latency); `baseline.py` the LLM baseline run; `rag.py` the retrieval index and search; `rag_questions.py` the evaluation set; `rag_eval.py` the evaluation run. Needs the `rag` dependency group except for `client.py` and `baseline.py` |
 | `prompts/` | every prompt, as a file whose hash each LLM run logs |
 | `data/eval/rag_questions.jsonl` | the retrieval evaluation set (the only data file in git) |
@@ -912,9 +915,9 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 | `prompts/agent_system.txt`, `data/eval/agent_tasks.jsonl` | the agent's instructions; its evaluation set (14 tasks with pass criteria) |
 | `tests/` | unit tests (`make test`): text processing, pipeline, model, LLM client, monitoring, the services and the agent with a scripted LLM; offline, run by CI |
 | `scripts/fetch_data.py` | `make data`: the raw sample from DVC, or from the public release copy, checked against the DVC hash |
-| `scripts/benchmark.py`, `scripts/drift_threshold.py` | the latency benchmark; the false-alarm and detection rates behind the 0.2 threshold |
+| `scripts/benchmark.py`, `scripts/drift_threshold.py`, `scripts/learning_curve.py` | the latency benchmark; the false-alarm and detection rates behind the 0.2 threshold; the learning curve |
 | `docs/evidence/` | command outputs quoted in this README |
-| `docker-compose.yml`, `docker/` | the local stack (Labs 2–3) and the Dockerfiles of the two services and MLflow |
+| `docker-compose.yml`, `docker/` | the local stack (data, training, retrieval) and the Dockerfiles of the two services and MLflow |
 | `.env.example` | the variables `.env` must define |
 
 ## Known limitations
@@ -927,31 +930,35 @@ All ports are bound to 127.0.0.1. To browse the warehouse: `docker compose exec 
 - The drift demo replays held-out 2021 rulings; real claims would differ in style (training–serving skew), so the PSI baseline of a real deployment would be rebuilt from its first weeks of requests.
 - Retraining is started by the alert but never promoted automatically: the challenger waits for the ML engineer.
 - Images are built inside Minikube and not pushed to a registry; there is no automatic deployment from CI.
-- The agent's evaluation set is 14 tasks: 100% on three passes says the bounds hold on these tasks, not that it is right on every claim. Its category is only as good as the model behind `predict` (macro-F1 0.61), and its retrieval answers inherit the procedural corpus of Lab 3.
+- The agent's evaluation set is 14 tasks: 100% on three passes says the bounds hold on these tasks, not that it is right on every claim. Its category is only as good as the model behind `predict` (macro-F1 0.61), and its retrieval answers inherit the procedural corpus of the retrieval index.
 - The agent's `predict` calls are logged by `category-api` like any request, but the drift monitor leaves out request ids `agent-…`: evaluation passes repeat the same claims, which would shift the window. The cost is that the monitor does not see real clerk tasks that go through the agent either; the console's direct suggestions (`console-…`) are monitored.
+- The sample is 500 rulings a month, and the learning curve is still rising at the full training set: the rare categories need more data, which no model setting replaced ([Model search](#model-search)).
 - The champion is still version 1, trained on the v1 text rules; version 3 (v2 rules) waits for promotion. The retrieval corpus stays on v1 until its index and its evaluation are rebuilt together.
 
 ## Maturity scorecard
 
-| Property | Evidence a reviewer checks | Added in |
+| Property | Evidence a reviewer checks | Git tag |
 |---|---|---|
-| Repository reproducible from a clean clone | CI is green; `make setup` and `make lint` succeed on a fresh clone | Lab 1 |
-| Design document exists and is current | [`docs/design.md`](docs/design.md) follows the template, every section filled or marked as an assumption | Lab 1 |
-| Data versioned | `make up && make data` pulls `data/raw/sample` from the MinIO remote, or on a fresh machine downloads the public copy from the GitHub release; either way it is checked against checksum `10f33f94dde1a55299d4382cc4e420ce.dir` ([Data](#data)) | Lab 2 |
-| Pipeline idempotent | June 2021 run twice: 499 / 499 rows in both tables ([Idempotency](#idempotency)) | Lab 2 |
-| Quality gate present | the broken June batch fails `quality_check`, screenshot of the red task ([Quality gate](#quality-gate)) | Lab 2 |
-| Experiments tracked | every run in MLflow has parameters, metrics, `data_version` and `git_commit` ([Tracking](#tracking-registry-and-lineage)) | Lab 2 |
-| Model registered with lineage | version tagged with `data_version` and `git_commit`, alias `champion`; `make reproduce` within 0.005 ([Tracking](#tracking-registry-and-lineage)) | Lab 2 |
-| LLM component evaluated | 40-question set in `data/eval/`; hit rate at k, MRR, judge and grounded answer scores logged per run in experiment `ua-court-rag`; LLM baseline in `ua-court-classifier` next to the model; chunk-size sweep table ([LLM component](#llm-component)) | Lab 3 |
-| Prompts versioned | prompt files in `prompts/`; their SHA-256 is a parameter of every LLM run (`prompt_sha256`, `answer_prompt_sha256`, `judge_prompt_sha256`, …) and the files are run artifacts | Lab 3 |
-| Cost and latency recorded | every LLM run logs tokens in, cached, out and reasoning, `cost_usd`, `latency_p50_s` and `latency_p95_s` per stage ([LLM component](#llm-component)) | Lab 3 |
-| Services containerized | `make k8s-build` builds `courtcls-category-api` and `courtcls-rag-api` from `docker/` with the tag = the commit; `/health/ready` and `/metrics` report it ([Images](#images-tagged-with-the-commit)) | Lab 4 |
-| Services deployed with health contracts | both Deployments ready on Minikube; `make k8s-missing-model` shows live 200, ready 503 and no endpoints when the alias is missing ([Health contract](#health-contract)) | Lab 4 |
-| Monitoring scheduled | CronJob `drift-monitor` every 10 min (Evidently PSI, report in MLflow), Grafana dashboard over three windows ([Monitoring](#monitoring-drift-and-the-alert)) | Lab 4 |
-| Drift signal reaches a human | the injected party-type shift (PSI 0.633 > 0.2) fires `InputDriftPartyType`, sent to Telegram and to the retraining trigger ([Monitoring](#monitoring-drift-and-the-alert), [Retraining](#retraining-started-by-the-alert)) | Lab 4 |
-| One command brings the system up | `make k8s-up` starts the cluster, builds, deploys, registers the model and the index if missing, and answers a smoke request to each service ([Bring it up](#bring-it-up)) | Lab 4 |
-| Agent traced and evaluated | a JSON-lines trace per run (every call: input, output, tokens, cost); 14 tasks with script-checked criteria run three times (two at temperature 0, one at 1.0), 14/14 each, mean 2.2 steps, $0.00046 per task, in MLflow `ua-court-agent`; a trace that ends at the budget and one refused by the allowlist ([Agent](#agent)) | Lab 5 |
+| Repository reproducible from a clean clone | CI is green; `make setup` and `make lint` succeed on a fresh clone | `lab-1` |
+| Design document exists and is current | [`docs/design.md`](docs/design.md) follows the template, every section filled or marked as an assumption | `lab-1` |
+| Data versioned | `make up && make data` pulls `data/raw/sample` from the MinIO remote, or on a fresh machine downloads the public copy from the GitHub release; either way it is checked against checksum `10f33f94dde1a55299d4382cc4e420ce.dir` ([Data](#data)) | `lab-2` |
+| Pipeline idempotent | June 2021 run twice: 499 / 499 rows in both tables ([Idempotency](#idempotency)) | `lab-2` |
+| Quality gate present | the broken June batch fails `quality_check`, screenshot of the red task ([Quality gate](#quality-gate)) | `lab-2` |
+| Experiments tracked | every run in MLflow has parameters, metrics, `data_version` and `git_commit` ([Tracking](#tracking-registry-and-lineage)) | `lab-2` |
+| Model registered with lineage | version tagged with `data_version` and `git_commit`, alias `champion`; `make reproduce` within 0.005 ([Tracking](#tracking-registry-and-lineage)) | `lab-2` |
+| LLM component evaluated | 40-question set in `data/eval/`; hit rate at k, MRR, judge and grounded answer scores logged per run in experiment `ua-court-rag`; LLM baseline in `ua-court-classifier` next to the model; chunk-size sweep table ([LLM component](#llm-component)) | `lab-3` |
+| Prompts versioned | prompt files in `prompts/`; their SHA-256 is a parameter of every LLM run (`prompt_sha256`, `answer_prompt_sha256`, `judge_prompt_sha256`, …) and the files are run artifacts | `lab-3` |
+| Cost and latency recorded | every LLM run logs tokens in, cached, out and reasoning, `cost_usd`, `latency_p50_s` and `latency_p95_s` per stage ([LLM component](#llm-component)) | `lab-3` |
+| Services containerized | `make k8s-build` builds `courtcls-category-api` and `courtcls-rag-api` from `docker/` with the tag = the commit; `/health/ready` and `/metrics` report it ([Images](#images-tagged-with-the-commit)) | `lab-4` |
+| Services deployed with health contracts | both Deployments ready on Minikube; `make k8s-missing-model` shows live 200, ready 503 and no endpoints when the alias is missing ([Health contract](#health-contract)) | `lab-4` |
+| Monitoring scheduled | CronJob `drift-monitor` every 10 min (Evidently PSI, report in MLflow), Grafana dashboard over three windows ([Monitoring](#monitoring-drift-and-the-alert)) | `lab-4` |
+| Drift signal reaches a human | the injected party-type shift (PSI 0.633 > 0.2) fires `InputDriftPartyType`, sent to Telegram and to the retraining trigger ([Monitoring](#monitoring-drift-and-the-alert), [Retraining](#retraining-started-by-the-alert)) | `lab-4` |
+| One command brings the system up | `make k8s-up` starts the cluster, builds, deploys, registers the model and the index if missing, and answers a smoke request to each service ([Bring it up](#bring-it-up)) | `lab-4` |
+| Model chosen on evidence | 22 candidates with bootstrap intervals, the chosen one scored once on test, a rolling backtest over three quarters and a learning curve, all in [`docs/evidence/model-search/`](docs/evidence/model-search/) ([Model search](#model-search)) | after `lab-4` |
+| Agent traced and evaluated | a JSON-lines trace per run (every call: input, output, tokens, cost); 14 tasks with script-checked criteria run three times (two at temperature 0, one at 1.0), 14/14 each, mean 2.2 steps, $0.00046 per task, in MLflow `ua-court-agent`; a trace that ends at the budget and one refused by the allowlist ([Agent](#agent)) | after `lab-4` |
 
 ## About
 
 Built by Mykhailo Isupov. The project started as the course project of the KSE MLOps course and grew in five stages, tagged `lab-1` to `lab-4` (design, data pipeline and training, LLM component, serving and monitoring); the agent and the console came last. The full design, with requirements, trade-offs, cost and risks, is in [`docs/design.md`](docs/design.md).
+
+The code is under the [MIT licence](LICENSE). The data are the open data of the Unified State Register of Court Decisions, published by the State Judicial Administration of Ukraine; the register depersonalises parties before publication.
